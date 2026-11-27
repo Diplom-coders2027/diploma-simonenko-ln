@@ -1,0 +1,11 @@
+__pycache__/
+*.pyc
+state.json
+state.json.tmp
+capri_error.log
+capri_workspace/
+dist/
+build/
+*.spec
+assets/voice/*.zip
+assets/voice/*.tmp
