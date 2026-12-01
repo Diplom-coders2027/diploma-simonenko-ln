@@ -13,8 +13,12 @@ import os
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from PyQt6.QtCore import QRect
+from PyQt6.QtGui import QGuiApplication
 
 from core.state import CapriState, MAX_SIZE, MIN_SIZE
 from overlay.animator import (
@@ -111,12 +115,82 @@ class StateTest(unittest.TestCase):
         self.assertEqual(loaded.size, 240)
         self.assertTrue(loaded.perch_enabled)
 
+    def test_settings_roundtrip(self) -> None:
+        state = CapriState(
+            taskbar_fallback=False,
+            sleep_threshold=420.0,
+            reminders_enabled=False,
+            reminder_minutes=45,
+            system_reactions_enabled=False,
+        )
+        with tempfile.TemporaryDirectory() as folder:
+            path = os.path.join(folder, "state.json")
+            state.save(path)
+            loaded = CapriState.load(path)
+        self.assertFalse(loaded.taskbar_fallback)
+        self.assertAlmostEqual(loaded.sleep_threshold, 420.0)
+        self.assertFalse(loaded.reminders_enabled)
+        self.assertEqual(loaded.reminder_minutes, 45)
+        self.assertFalse(loaded.system_reactions_enabled)
+
+    def test_settings_are_clamped(self) -> None:
+        loaded = CapriState.from_dict(
+            {"sleep_threshold": 1, "reminder_minutes": 99999}
+        )
+        self.assertEqual(loaded.sleep_threshold, 30.0)
+        self.assertEqual(loaded.reminder_minutes, 1440)
+
+
+class _FakeScreen:
+    def __init__(self, geometry: QRect, dpr: float):
+        self._geometry = geometry
+        self._dpr = dpr
+
+    def geometry(self) -> QRect:
+        return self._geometry
+
+    def devicePixelRatio(self) -> float:  # noqa: N802 - Qt API
+        return self._dpr
+
 
 class PerchConversionTest(unittest.TestCase):
     def test_invalid_rect_returns_none(self) -> None:
         # Не требует QApplication: проверка размеров идёт до работы с экранами.
         self.assertIsNone(physical_to_logical({"width": 0, "height": 0}))
         self.assertIsNone(physical_to_logical({"left": 0, "top": 0, "width": -10, "height": 50}))
+
+    def test_dpi_200_percent(self) -> None:
+        screen = _FakeScreen(QRect(0, 0, 1920, 1080), 2.0)
+        with patch.object(QGuiApplication, "screens", lambda: [screen]):
+            converted = physical_to_logical(
+                {"left": 200, "top": 100, "width": 800, "height": 600}
+            )
+        self.assertIsNotNone(converted)
+        rect, geo = converted
+        self.assertEqual(rect, QRect(100, 50, 400, 300))
+        self.assertEqual(geo, QRect(0, 0, 1920, 1080))
+
+    def test_dpi_150_percent(self) -> None:
+        screen = _FakeScreen(QRect(0, 0, 1280, 720), 1.5)
+        with patch.object(QGuiApplication, "screens", lambda: [screen]):
+            converted = physical_to_logical(
+                {"left": 300, "top": 150, "width": 600, "height": 450}
+            )
+        self.assertIsNotNone(converted)
+        rect, _geo = converted
+        self.assertEqual(rect, QRect(200, 100, 400, 300))
+
+    def test_second_monitor_is_used(self) -> None:
+        primary = _FakeScreen(QRect(0, 0, 1920, 1080), 1.0)
+        secondary = _FakeScreen(QRect(1920, 0, 1920, 1080), 1.0)
+        with patch.object(QGuiApplication, "screens", lambda: [primary, secondary]):
+            converted = physical_to_logical(
+                {"left": 2500, "top": 100, "width": 400, "height": 300}
+            )
+        self.assertIsNotNone(converted)
+        rect, geo = converted
+        self.assertEqual(geo, QRect(1920, 0, 1920, 1080))
+        self.assertEqual(rect, QRect(2500, 100, 400, 300))
 
 
 class PhraseTest(unittest.TestCase):

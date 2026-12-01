@@ -25,6 +25,8 @@ from dialogue.random_events import (
 )
 from dialogue.scheduler import next_delay, weighted_pick
 from events.perch_controller import usable_taskbar
+from events.reminders import clamp_minutes, preset_text
+from events.system_status import should_warn_battery, should_warn_cpu
 from overlay.animator import CLIP_TABLE
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -110,6 +112,37 @@ class ChatterContentTest(unittest.TestCase):
                 self.assertGreater(weight, 0)
                 self.assertTrue(data.get(category))
 
+    def test_system_reaction_categories_exist(self) -> None:
+        data = phrases()
+        for category in ("battery_low", "cpu_hot"):
+            with self.subTest(category=category):
+                self.assertTrue(data.get(category))
+
+
+class ReminderHelpersTest(unittest.TestCase):
+    def test_minutes_are_clamped(self) -> None:
+        self.assertEqual(clamp_minutes(-5), 1)
+        self.assertEqual(clamp_minutes(0), 1)
+        self.assertEqual(clamp_minutes(25), 25)
+        self.assertEqual(clamp_minutes(99999), 1440)
+        self.assertEqual(clamp_minutes("bad"), 20)
+
+    def test_preset_text(self) -> None:
+        self.assertIn("Пять минут", preset_text(5))
+        self.assertTrue(preset_text(7).strip())
+        self.assertTrue(preset_text(20).strip())
+
+    def test_system_warning_thresholds(self) -> None:
+        self.assertTrue(should_warn_battery(15, False))
+        self.assertFalse(should_warn_battery(15, True))
+        self.assertFalse(should_warn_battery(50, False))
+        self.assertFalse(should_warn_battery(None, False))
+
+        self.assertFalse(should_warn_cpu(90.0, 1))
+        self.assertTrue(should_warn_cpu(90.0, 2))
+        self.assertFalse(should_warn_cpu(20.0, 5))
+        self.assertFalse(should_warn_cpu(None, 5))
+
 
 class RandomStateTest(unittest.TestCase):
     def test_toggles_are_saved(self) -> None:
@@ -176,6 +209,7 @@ class _FakePerchWindow:
 
 class _FakePerchState:
     perch_enabled = True
+    taskbar_fallback = True
 
 
 class PerchFallbackTest(unittest.TestCase):
@@ -240,6 +274,15 @@ class PerchFallbackTest(unittest.TestCase):
         self.module.get_active_window_rect = lambda: None
         self.controller._tick()
         self.assertEqual(self.window.detaches, 1)
+
+    def test_disabled_fallback_detaches_instead_of_sitting(self) -> None:
+        self.controller.state.taskbar_fallback = False
+        self.window.perched = True
+        self.module.get_active_window_rect = lambda: None
+        self.controller._tick()
+        self.assertEqual(self.window.detaches, 1)
+        self.assertFalse(self.controller._on_taskbar)
+        self.assertFalse(self.window.moves)
 
 
 if __name__ == "__main__":

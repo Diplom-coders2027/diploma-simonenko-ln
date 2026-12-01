@@ -26,7 +26,11 @@ from dialogue.chatter import RandomChatter
 from dialogue.random_events import RandomEventScheduler
 from events.idle_tracker import IdleTracker
 from events.perch_controller import PerchController
+from events.reminders import ReminderManager
+from events.system_status import SystemStatusWatcher
+from events.mood_controller import MoodController
 from events.window_tracker import WindowTracker
+from overlay.glitch_overlay import GlitchOverlay
 from overlay.window import SIZE_NAMES, CapriWindow
 from voice.controller import VoiceController
 
@@ -111,10 +115,31 @@ def build_tray(
     act_sleep = menu.addAction("Спать")
     act_sleep.triggered.connect(window.toggle_sleep)
 
+    remind_menu = menu.addMenu("⏰ Напомнить")
+    for minutes, title in (
+        (5, "Через 5 минут"),
+        (10, "Через 10 минут"),
+        (20, "Через 20 минут"),
+        (30, "Через полчаса"),
+        (60, "Через час"),
+    ):
+        action = remind_menu.addAction(title)
+        action.triggered.connect(
+            lambda checked=False, value=minutes: window.reminder_requested.emit(value)
+        )
+    remind_menu.addSeparator()
+    act_cancel_reminders = remind_menu.addAction("Отменить все напоминания")
+    act_cancel_reminders.triggered.connect(
+        lambda _checked=False: window.reminder_cancel_requested.emit()
+    )
+
     size_menu = menu.addMenu("Размер")
     for size in sorted(SIZE_NAMES):
         action = size_menu.addAction(f"{SIZE_NAMES[size]} — {size}px")
         action.triggered.connect(lambda checked=False, value=size: window.set_size(value))
+
+    act_settings = menu.addAction("⚙️ Настройки")
+    act_settings.triggered.connect(window.open_settings)
 
     menu.addSeparator()
     act_quit = menu.addAction("Выход")
@@ -173,10 +198,53 @@ def main() -> None:
         state_path=paths.STATE_PATH,
     )
 
+    # --- настроение ----------------------------------------------------
+    mood = MoodController(state, parent=app)
+    glitch = GlitchOverlay()
+
+    def _on_mood_level(level: str) -> None:
+        """Реакция на смену уровня настроения."""
+        glitch.set_active(level == "bad")
+        if level == "bad":
+            bus.emit("say", "mood_bad")
+        elif level == "good":
+            bus.emit("say", "mood_up")
+
+    mood.level_changed.connect(_on_mood_level)
+    bus.on("mood", mood.interact)
+
+    # --- напоминания и реакции на состояние системы -------------------
+    reminders = ReminderManager(state, parent=app)
+    system_status = SystemStatusWatcher(state, parent=app)
+    reminders.due.connect(window.show_reminder)
+
+    def add_reminder(minutes: int) -> None:
+        reminder_id = reminders.add_minutes(minutes)
+        if reminder_id is None:
+            window.show_notice("Напоминания выключены в настройках.", 3000)
+            return
+        window.show_notice(f"⏰ Напомню через {minutes} мин.", 2500)
+
+    def cancel_reminders() -> None:
+        count = reminders.cancel_all()
+        window.show_notice(
+            "Напоминания отменены." if count else "Активных напоминаний нет.",
+            2500,
+        )
+
+    window.reminder_requested.connect(add_reminder)
+    window.reminder_cancel_requested.connect(cancel_reminders)
+    system_status.battery_low.connect(
+        lambda _percent: bus.emit("say", "battery_low")
+    )
+    system_status.cpu_hot.connect(lambda _percent: bus.emit("say", "cpu_hot"))
+
     # --- голосовые команды -------------------------------------------
     voice = VoiceController(state, paths.VOICE_DIR, app)
 
     def on_voice_command(name: str) -> None:
+        # Любая голосовая команда повышает настроение
+        bus.emit("mood", 3)
         actions = {
             "sleep": window.go_to_sleep,
             "wake": window.wake_up,
@@ -191,14 +259,28 @@ def main() -> None:
             "sound_on": lambda: window.set_sound_enabled(True),
             "sound_off": lambda: window.set_sound_enabled(False),
             "pet": window.pet,
-            # Ярлыки сайтов/приложений (из tools/browser_shortcuts.py и app_shortcuts.py)
-            "open_github": lambda: window.launch_site("открой гитхаб"),
-            "open_youtube": lambda: window.launch_site("открой ютуб"),
-            "open_habr": lambda: window.launch_site("открой хабр"),
-            "open_notepad": lambda: window.launch_app("открой блокнот"),
-            "open_calc": lambda: window.launch_app("открой калькулятор"),
-            "open_explorer": lambda: window.launch_app("открой проводник"),
+            "remind_default": lambda: add_reminder(state.reminder_minutes),
+            "remind_5": lambda: add_reminder(5),
+            "remind_10": lambda: add_reminder(10),
+            "remind_20": lambda: add_reminder(20),
+            "remind_30": lambda: add_reminder(30),
+            "remind_60": lambda: add_reminder(60),
+            "remind_cancel": cancel_reminders,
+            "file_select": window.voice_file_select,
+            "file_info": window.voice_file_info,
+            "file_delete": window.voice_file_delete,
+            "file_move": window.voice_file_move,
+            "file_rename": window.voice_file_rename,
+            "file_copy": window.voice_file_copy,
+            "file_create": window.voice_file_create,
+            "file_workspace": window.voice_open_workspace,
         }
+        if name.startswith("launch_site:"):
+            window.launch_site(name.split(":", 1)[1])
+            return
+        if name.startswith("launch_app:"):
+            window.launch_app(name.split(":", 1)[1])
+            return
         action = actions.get(name)
         if action is not None:
             action()
@@ -255,12 +337,21 @@ def main() -> None:
     window.activity.connect(idle.notify_activity)
     idle.start()
 
+    def apply_runtime_settings() -> None:
+        idle.set_threshold(state.sleep_threshold)
+        reminders.set_enabled(state.reminders_enabled)
+        system_status.set_enabled(state.system_reactions_enabled)
+
+    window.settings_applied.connect(apply_runtime_settings)
+
     # --- перч на активное окно ---------------------------------------
     perch = PerchController(window, state, bus)
     perch.start()
 
+    mood.start()
     chatter.start()
     random_events.start()
+    system_status.start()
     voice.start()
     QTimer.singleShot(2000, lambda: window.say("greeting", force=True))
     if "--smoke" in sys.argv:
@@ -268,11 +359,15 @@ def main() -> None:
 
     def shutdown() -> None:
         window.save_state()
+        mood.stop()
+        glitch.set_active(False)
         tracker.stop()
         idle.stop()
         perch.stop()
         chatter.stop()
         random_events.stop()
+        system_status.stop()
+        reminders.cancel_all()
         voice.shutdown()
         if tray is not None:
             tray.hide()

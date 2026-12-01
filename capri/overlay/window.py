@@ -29,22 +29,10 @@ from PyQt6.QtWidgets import (
 
 from core import fonts, paths
 from core.event_bus import EventBus
-from core.state import MAX_SIZE, MIN_SIZE, CapriState
+from core.state import MAX_SIZE, MIN_SIZE, SIZE_NAMES, CapriState
 from dialogue.engine import DialogueEngine
 from overlay.animator import Animator
-
-SIZE_NAMES = {
-    140: "Tiny",
-    170: "Small",
-    200: "Small+",
-    240: "Medium",
-    280: "Medium+",
-    320: "Large",
-    380: "Large+",
-    440: "Huge",
-    500: "Huge+",
-    560: "Giant",
-}
+from overlay.settings import SettingsDialog
 
 # Обычные клипы -> клипы для перча.
 PERCH_MAP = {
@@ -84,6 +72,8 @@ SAY_COOLDOWNS = {
     "dance": 6.0,
     "file": 4.0,
     "file_create": 4.0,
+    "file_delete": 4.0,
+    "file_move": 4.0,
     "size": 3.0,
     "perch": 6.0,
     "perch_leave": 5.0,
@@ -246,6 +236,9 @@ class CapriWindow(QWidget):
     voice_enabled_requested = pyqtSignal(bool)
     chatter_enabled_requested = pyqtSignal(bool)
     events_enabled_requested = pyqtSignal(bool)
+    reminder_requested = pyqtSignal(int)
+    reminder_cancel_requested = pyqtSignal()
+    settings_applied = pyqtSignal()
 
     def __init__(
         self,
@@ -329,6 +322,23 @@ class CapriWindow(QWidget):
         self.bus.on("animation", self._on_animation)
         self.bus.on("mood", self._on_mood)
 
+        # --- файловый drop-handler и голосовые файловые операции -----
+        from files.drop_handler import FileDropHandler  # noqa: PLC0415
+        from files.voice_actions import VoiceFileController  # noqa: PLC0415
+        self._drop_handler = FileDropHandler(
+            state=self.state,
+            say_fn=self.say,
+            notice_fn=self.show_notice,
+        )
+        self._voice_files = VoiceFileController(
+            drop_handler=self._drop_handler,
+            workspace=self._workspace_dir(),
+            say_fn=self.say,
+            notice_fn=self.show_notice,
+            open_dir_fn=self._open_workspace,
+            parent=self,
+        )
+
         self.show()
         self._ready = True
         if not state.placed:
@@ -362,13 +372,11 @@ class CapriWindow(QWidget):
         self.act_talk = self.menu.addAction("💬 Поговорить")
         self.act_talk.triggered.connect(self._greet)
 
-        self.act_chatter = self.menu.addAction("💭 Случайные реплики")
-        self.act_chatter.setCheckable(True)
-        self.act_chatter.triggered.connect(self.chatter_enabled_requested.emit)
+        self.act_dance = self.menu.addAction("🎵 Потанцевать")
+        self.act_dance.triggered.connect(self._dance)
 
-        self.act_events = self.menu.addAction("🎲 Случайные события")
-        self.act_events.setCheckable(True)
-        self.act_events.triggered.connect(self.events_enabled_requested.emit)
+        self.act_sleep = self.menu.addAction("😴 Спать")
+        self.act_sleep.triggered.connect(self.toggle_sleep)
 
         self.act_perch = self.menu.addAction("🪟 Сидеть на окнах")
         self.act_perch.setCheckable(True)
@@ -377,55 +385,32 @@ class CapriWindow(QWidget):
         self.act_down = self.menu.addAction("⬇️ Слезть с окна")
         self.act_down.triggered.connect(self.leave_perch)
 
-        self.act_sleep = self.menu.addAction("😴 Спать")
-        self.act_sleep.triggered.connect(self.toggle_sleep)
-
-        self.act_dance = self.menu.addAction("🎵 Потанцевать")
-        self.act_dance.triggered.connect(self._dance)
+        remind_menu = self.menu.addMenu("⏰ Напомнить")
+        for minutes, title in (
+            (5, "Через 5 минут"),
+            (10, "Через 10 минут"),
+            (20, "Через 20 минут"),
+            (30, "Через полчаса"),
+            (60, "Через час"),
+        ):
+            action = remind_menu.addAction(title)
+            action.triggered.connect(
+                lambda _checked=False, value=minutes: self.reminder_requested.emit(value)
+            )
+        remind_menu.addSeparator()
+        act_cancel_reminders = remind_menu.addAction("Отменить все напоминания")
+        act_cancel_reminders.triggered.connect(
+            lambda _checked=False: self.reminder_cancel_requested.emit()
+        )
 
         self.menu.addSeparator()
 
         self.act_listen = self.menu.addAction("🎙️ Слушать команду")
         self.act_listen.triggered.connect(lambda _checked=False: self.voice_listen_requested.emit())
 
-        self.act_voice = self.menu.addAction("🎤 Голосовые команды")
-        self.act_voice.setCheckable(True)
-        self.act_voice.triggered.connect(self.voice_enabled_requested.emit)
-
         self.menu.addSeparator()
-
-        self.act_meta = self.menu.addAction("ℹ️ Метаданные активного окна")
-        self.act_meta.triggered.connect(self._show_window_meta)
-
-        self.act_launch = self.menu.addAction("🚀 Открыть сайт/приложение")
-        self.act_launch.triggered.connect(self._launch_shortcut)
-
-        self.act_files = self.menu.addAction("📁 Рабочая папка")
-        self.act_files.triggered.connect(self._open_workspace)
-
-        self.act_reset = self.menu.addAction("🎯 Вернуть на место")
-        self.act_reset.triggered.connect(self.center_on_screen)
-
-        self.menu.addSeparator()
-
-        size_menu = self.menu.addMenu("📏 Размер")
-        self.size_group = QActionGroup(self)
-        self.size_group.setExclusive(True)
-        self.size_actions = {}
-        for size in sorted(SIZE_NAMES):
-            action = size_menu.addAction(f"{SIZE_NAMES[size]} — {size}px")
-            action.setCheckable(True)
-            action.triggered.connect(lambda checked=False, value=size: self.set_size(value))
-            self.size_group.addAction(action)
-            self.size_actions[size] = action
-
-        self.act_sound = self.menu.addAction("🔊 Звук")
-        self.act_sound.setCheckable(True)
-        self.act_sound.triggered.connect(self._toggle_sound)
-
-        self.act_anim = self.menu.addAction("🎞️ Анимация")
-        self.act_anim.setCheckable(True)
-        self.act_anim.triggered.connect(self._toggle_animation)
+        self.act_settings = self.menu.addAction("⚙️ Настройки")
+        self.act_settings.triggered.connect(self.open_settings)
 
         self.menu.addSeparator()
         self.act_quit = self.menu.addAction("❌ Выход")
@@ -435,14 +420,7 @@ class CapriWindow(QWidget):
     def _sync_menu(self) -> None:
         self.act_perch.setChecked(bool(self.state.perch_enabled))
         self.act_down.setEnabled(self._perched)
-        self.act_sound.setChecked(bool(self.state.sound_enabled))
-        self.act_anim.setChecked(bool(self.state.animation_enabled))
-        self.act_voice.setChecked(bool(self.state.voice_enabled))
-        self.act_chatter.setChecked(bool(self.state.chatter_enabled))
-        self.act_events.setChecked(bool(self.state.events_enabled))
         self.act_sleep.setText("☀️ Разбудить" if self._sleeping else "😴 Спать")
-        for size, action in self.size_actions.items():
-            action.setChecked(size == self.state.size)
 
     # --- размер и позиция --------------------------------------------
     def set_size(self, size: int) -> None:
@@ -683,6 +661,7 @@ class CapriWindow(QWidget):
     def _greet(self) -> None:
         self.play("arrive")
         self.say(self._greeting_category(), force=True)
+        self.bus.emit("mood", 5)
 
     def say(self, category: str, force: bool = False) -> None:
         if not category:
@@ -772,6 +751,7 @@ class CapriWindow(QWidget):
         self.play("dance")
         self.say("dance", force=True)
         self.bus.emit("sound", "click")
+        self.bus.emit("mood", 3)
         self._sync_menu()
         self._dance_timer.start(5200)
 
@@ -784,6 +764,38 @@ class CapriWindow(QWidget):
 
     def show_window_meta(self) -> None:
         self._show_window_meta()
+
+    def voice_file_select(self) -> bool:
+        self.state.last_interaction = time.time()
+        return self._voice_files.select_file()
+
+    def voice_file_info(self) -> bool:
+        self.state.last_interaction = time.time()
+        return self._voice_files.show_info()
+
+    def voice_file_delete(self) -> bool:
+        self.state.last_interaction = time.time()
+        return self._voice_files.delete_file()
+
+    def voice_file_move(self) -> bool:
+        self.state.last_interaction = time.time()
+        return self._voice_files.move_file()
+
+    def voice_file_rename(self) -> bool:
+        self.state.last_interaction = time.time()
+        return self._voice_files.rename_file()
+
+    def voice_file_copy(self) -> bool:
+        self.state.last_interaction = time.time()
+        return self._voice_files.copy_file()
+
+    def voice_file_create(self) -> bool:
+        self.state.last_interaction = time.time()
+        return self._voice_files.create_file()
+
+    def voice_open_workspace(self) -> bool:
+        self.state.last_interaction = time.time()
+        return self._voice_files.open_workspace()
 
     def launch_site(self, command: str) -> Optional[str]:
         """Открыть вкладку браузера по команде (из tools/browser_shortcuts.py)."""
@@ -829,6 +841,61 @@ class CapriWindow(QWidget):
             return
         self.show_notice(f"Не знаю команду «{command}»", 3000)
 
+    def open_settings(self) -> None:
+        dlg = SettingsDialog(self.state, self)
+        dlg.action_requested.connect(self._on_settings_action)
+        if dlg.exec():
+            self.apply_settings(dlg.values())
+
+    def _on_settings_action(self, action: str) -> None:
+        if action == "center":
+            self.center_on_screen()
+        elif action == "workspace":
+            self._open_workspace()
+        elif action == "metadata":
+            self._show_window_meta()
+        elif action == "pet":
+            self._pet()
+
+    def apply_settings(self, values: dict) -> None:
+        """Применяет снимок из SettingsDialog (отдельно — для тестов)."""
+        old = {
+            "voice": bool(self.state.voice_enabled),
+            "chatter": bool(self.state.chatter_enabled),
+            "events": bool(self.state.events_enabled),
+        }
+
+        # Настройки, которыми владеет само окно.
+        self.state.taskbar_fallback = bool(values["taskbar_fallback"])
+        self.state.perch_ratio = float(values["perch_ratio"])
+        self.state.sleep_threshold = float(values["sleep_threshold"])
+        self.state.reminders_enabled = bool(values["reminders_enabled"])
+        self.state.reminder_minutes = int(values["reminder_minutes"])
+        self.state.system_reactions_enabled = bool(
+            values["system_reactions_enabled"]
+        )
+        self.state.file_blocked_paths = list(values.get("file_blocked_paths") or [])
+        if "size" in values and values["size"] is not None:
+            self.set_size(int(values["size"]))
+        self.set_perch_enabled(bool(values["perch_enabled"]), quiet=True)
+        self.set_sound_enabled(bool(values["sound_enabled"]))
+        self.set_animation_enabled(bool(values["animation_enabled"]))
+
+        # Планировщики и голосовой контроллер сами обновят state и таймеры.
+        if bool(values["chatter_enabled"]) != old["chatter"]:
+            self.chatter_enabled_requested.emit(bool(values["chatter_enabled"]))
+        if bool(values["events_enabled"]) != old["events"]:
+            self.events_enabled_requested.emit(bool(values["events_enabled"]))
+        if bool(values["voice_enabled"]) != old["voice"]:
+            self.voice_enabled_requested.emit(bool(values["voice_enabled"]))
+
+        self._sync_menu()
+        self._save_state()
+        self.settings_applied.emit()
+        self.show_notice("Настройки сохранены", 2000)
+        # Обновляем файловый блок-лист
+        self._drop_handler.refresh_blocked()
+
     def refresh_menu(self) -> None:
         self._sync_menu()
 
@@ -842,6 +909,18 @@ class CapriWindow(QWidget):
         self.state.bubble_until = now + duration_ms / 1000.0
         self.bubble.show_text(text, duration_ms)
         self._place_bubble()
+
+    def show_reminder(self, text: str) -> None:
+        """Сработавшее напоминание: разбудить, показать и подать звук."""
+        text = (text or "").strip()
+        if not text:
+            return
+        if self._sleeping:
+            self.wake_up()
+        self.state.last_interaction = time.time()
+        self.play("grin")
+        self.bus.emit("sound", "say")
+        self.show_notice(f"⏰ {text}", 9000)
 
     # --- случайные реплики и события ---------------------------------
     def can_chatter(self) -> bool:
@@ -892,14 +971,20 @@ class CapriWindow(QWidget):
     def _toggle_sound(self) -> None:
         self.set_sound_enabled(not self.state.sound_enabled)
 
-    def _toggle_animation(self) -> None:
-        self.state.animation_enabled = not self.state.animation_enabled
-        if self.state.animation_enabled:
+    def set_animation_enabled(self, enabled: bool) -> None:
+        enabled = bool(enabled)
+        if enabled == bool(self.state.animation_enabled):
+            return
+        self.state.animation_enabled = enabled
+        if enabled:
             self.animator.play()
         else:
             self.animator.pause()
         self._sync_menu()
         self._save_state()
+
+    def _toggle_animation(self) -> None:
+        self.set_animation_enabled(not self.state.animation_enabled)
 
     # --- файлы и метаданные ------------------------------------------
     def _workspace_dir(self) -> str:
@@ -1030,11 +1115,11 @@ class CapriWindow(QWidget):
 
     def _pet(self) -> None:
         self.state.last_interaction = time.time()
-        self.state.mood = min(100, self.state.mood + 5)
         self._sleeping = False
         self.play("grin")
         self.say("pet")
         self.bus.emit("sound", "pet")
+        self.bus.emit("mood", 8)
         self.petted.emit()
 
     def enterEvent(self, event) -> None:  # noqa: N802
@@ -1057,41 +1142,18 @@ class CapriWindow(QWidget):
 
     # --- drag & drop --------------------------------------------------
     def dragEnterEvent(self, event) -> None:  # noqa: N802
-        if event.mimeData().hasUrls():
+        if event.mimeData().hasUrls() and self._drop_handler.can_accept(event.mimeData()):
             event.acceptProposedAction()
+        else:
+            event.ignore()
 
     def dropEvent(self, event) -> None:  # noqa: N802
-        for url in event.mimeData().urls():
-            path = url.toLocalFile()
-            if path:
-                self.file_dropped.emit(path)
-                self._handle_dropped_file(path)
-        event.acceptProposedAction()
-
-    def _handle_dropped_file(self, path: str) -> None:
         self.state.last_interaction = time.time()
-        try:
-            from files.manager import FileManager, human_size
-
-            manager = FileManager(self._workspace_dir())
-            meta = manager.metadata(path)
-            text = (
-                f"Файл: {os.path.basename(path)}\n"
-                f"Размер: {human_size(meta.get('размер (байт)', 0))}\n"
-                f"Тип: {meta.get('тип', 'неизвестно')}\n"
-                f"Изменён: {meta.get('изменён', '—')}"
-            )
-            preview = meta.get("превью")
-            if preview:
-                text += f"\n\n{preview[:160]}"
-            self.bubble.show_text(text, 7000)
-            self._place_bubble()
-            self.say("file_create")
-        except Exception as exc:  # noqa: BLE001
-            self.bubble.show_text(f"Ошибка: {exc}", 4000)
-            self._place_bubble()
+        self._drop_handler.handle_drop(event.mimeData())
         self.play("glitch")
         self.bus.emit("sound", "click")
+        self.bus.emit("mood", 2)
+        event.acceptProposedAction()
 
     # --- состояние ----------------------------------------------------
     def _save_state(self) -> None:

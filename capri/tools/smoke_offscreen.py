@@ -28,7 +28,12 @@ from core.event_bus import EventBus
 from core.state import MAX_SIZE, MIN_SIZE, CapriState
 from dialogue.chatter import RandomChatter
 from dialogue.random_events import EVENTS, RandomEventScheduler
+from events.mood_controller import MoodController, mood_level
+from events.reminders import ReminderManager
+from events.system_status import SystemStatusWatcher
 from overlay.animator import CLIP_TABLE, Animator
+from overlay.glitch_overlay import GlitchOverlay
+from overlay.settings import SettingsDialog
 from overlay.window import CapriWindow
 from voice.controller import VoiceController
 
@@ -113,20 +118,96 @@ def main() -> int:
         "night", "morning", "perch", "size", "sleep", "wake",
         "joke", "comment", "observation", "thought", "tease",
         "self_irony", "stretch", "sigh", "look", "perch_taskbar",
+        "battery_low", "cpu_hot",
     ):
         assert window.engine.pick(category, state), category
+
+    # Напоминания, реакции на систему и диалог настроек.
+    reminders = ReminderManager(state)
+    reminder_id = reminders.add_minutes(1)
+    assert reminder_id is not None and reminders.pending == 1
+    reminders.cancel_all()
+    assert reminders.pending == 0
+    state.reminders_enabled = False
+    assert reminders.add_minutes(1) is None
+    state.reminders_enabled = True
+
+    status = SystemStatusWatcher(state)
+    status.set_enabled(False)
+    assert not status.enabled
+    status.set_enabled(True)
+    assert status.enabled
+    status.stop()
+
+    settings = SettingsDialog(state)
+    values = settings.values()
+    assert values["perch_ratio"] == state.perch_ratio
+    assert values["reminder_minutes"] == state.reminder_minutes
+    assert values["voice_enabled"] == state.voice_enabled
+    settings.close()
+
+    applied = []
+    window.settings_applied.connect(lambda: applied.append(True))
+    values["reminder_minutes"] = 15
+    values["sleep_threshold"] = 240.0
+    window.apply_settings(values)
+    app.processEvents()
+    assert applied, "settings_applied не сработал"
+    assert state.reminder_minutes == 15
+    assert state.sleep_threshold == 240.0
+    window.show_reminder("Проверка напоминания")
+    app.processEvents()
 
     state.save(state_path)
     loaded = CapriState.load(state_path)
     assert loaded.size == state.size
     assert loaded.voice_enabled == state.voice_enabled
 
+    # Система настроения: MoodController и GlitchOverlay
+    mood = MoodController(state)
+    assert mood.value == state.mood
+    old_mood = state.mood
+    mood.interact(10)
+    assert state.mood == min(100, old_mood + 10)
+    mood.interact(-200)
+    assert state.mood == 0
+    assert mood.level == "bad"
+    mood.interact(80)
+    assert mood.level == "good"
+
+    glitch = GlitchOverlay()
+    glitch.set_active(True)
+    assert glitch.active
+    glitch.set_active(False)
+    assert not glitch.active
+
+    # Фразы настроения и файловых голосовых операций
+    for category in (
+        "mood_good", "mood_neutral", "mood_bad",
+        "file_bad_mood", "mood_up", "mood_down",
+        "file_delete", "file_move",
+    ):
+        assert window.engine.pick(category, state), f"нет фраз для {category}"
+
+    # Голосовые команды работы с файлами (проверяем маппинг и контроллер)
+    from voice.commands import match_command
+
+    assert match_command("удали файл") == "file_delete"
+    assert match_command("перенеси файл") == "file_move"
+    assert match_command("скопируй файл") == "file_copy"
+    assert hasattr(window, "_voice_files")
+    assert callable(window.voice_file_delete)
+    assert callable(window.voice_file_move)
+
     # Голосовой слой без включения микрофона: меню и публичные методы.
     voice = VoiceController(state, paths.VOICE_DIR, app)
     window.voice_listen_requested.connect(voice.listen)
     window.voice_enabled_requested.connect(voice.set_enabled)
     window.refresh_menu()
-    assert not window.act_voice.isChecked()
+    assert not state.voice_enabled
+    settings2 = SettingsDialog(state)
+    assert not settings2.voice_enabled.isChecked()
+    settings2.close()
     window.show_notice("тест", 300)
     window.size_step(1)
     window.set_sound_enabled(False)

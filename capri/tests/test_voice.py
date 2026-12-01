@@ -49,6 +49,48 @@ class CommandTest(unittest.TestCase):
         self.assertEqual(len(phrases), len(set(phrases)))
         self.assertTrue(all(phrase == normalize(phrase) for phrase in phrases))
 
+    def test_shortcut_commands_are_generated(self) -> None:
+        from tools.app_shortcuts import APPS
+        from tools.browser_shortcuts import SITES
+
+        for command in SITES:
+            with self.subTest(site=command):
+                name = match_command(command)
+                self.assertIsNotNone(name)
+                self.assertTrue(name.startswith("launch_site:"))
+        for command in APPS:
+            with self.subTest(app=command):
+                name = match_command(command)
+                self.assertIsNotNone(name)
+                self.assertTrue(name.startswith("launch_app:"))
+
+    def test_short_launch_aliases(self) -> None:
+        self.assertEqual(match_command("ютуб"), match_command("открой ютуб"))
+        self.assertEqual(match_command("блокнот"), match_command("открой блокнот"))
+        self.assertEqual(match_command("телеграм"), match_command("открой telegram"))
+
+    def test_reminder_commands(self) -> None:
+        self.assertEqual(match_command("напомни"), "remind_default")
+        self.assertEqual(
+            match_command("напомни через двадцать минут"), "remind_20"
+        )
+        self.assertEqual(match_command("отмени напоминания"), "remind_cancel")
+
+    def test_file_commands(self) -> None:
+        self.assertEqual(match_command("выбери файл"), "file_select")
+        self.assertEqual(match_command("открой файл"), "file_select")
+        self.assertEqual(match_command("покажи файл"), "file_info")
+        self.assertEqual(match_command("прочитай файл"), "file_info")
+        self.assertEqual(match_command("удали файл"), "file_delete")
+        self.assertEqual(match_command("удалить файл"), "file_delete")
+        self.assertEqual(match_command("переместить файл"), "file_move")
+        self.assertEqual(match_command("перенеси файл"), "file_move")
+        self.assertEqual(match_command("переименовать файл"), "file_rename")
+        self.assertEqual(match_command("скопируй файл"), "file_copy")
+        self.assertEqual(match_command("создай файл"), "file_create")
+        self.assertEqual(match_command("открой рабочую папку"), "file_workspace")
+        self.assertEqual(match_command("Капри, удали файл пожалуйста"), "file_delete")
+
 
 class AudioTest(unittest.TestCase):
     def test_int16_16k_mono_passthrough(self) -> None:

@@ -138,6 +138,15 @@ class PerchController(QObject):
         return self._taskbar_cache
 
     def _perch_taskbar(self, now: float) -> None:
+        if not getattr(self.state, "taskbar_fallback", True):
+            # Fallback выключен в настройках: лучше слезть, чем висеть над
+            # контентом или занимать панель задач.
+            if self.window.perched:
+                self.window.detach_perch()
+            self._on_taskbar = False
+            self._forget_window()
+            return
+
         target = self._taskbar_target(now)
         if target is None:
             # Панели нет: не оставляем Капри висеть над контентом.

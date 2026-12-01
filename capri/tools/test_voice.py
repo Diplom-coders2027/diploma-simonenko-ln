@@ -42,6 +42,14 @@ SELF_TEST_ALIASES = [
     ("sound_off", "выключи звук"),
     ("sound_on", "включи звук"),
     ("pet", "молодец"),
+    ("file_select", "выбери файл"),
+    ("file_info", "покажи файл"),
+    ("file_delete", "удали файл"),
+    ("file_move", "перенеси файл"),
+    ("file_rename", "переименовать файл"),
+    ("file_copy", "скопируй файл"),
+    ("file_create", "создай файл"),
+    ("file_workspace", "рабочая папка"),
 ]
 
 

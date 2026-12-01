@@ -9,6 +9,19 @@ from typing import Optional
 MIN_SIZE = 140
 MAX_SIZE = 560
 
+SIZE_NAMES = {
+    140: "Tiny",
+    170: "Small",
+    200: "Small+",
+    240: "Medium",
+    280: "Medium+",
+    320: "Large",
+    380: "Large+",
+    440: "Huge",
+    500: "Huge+",
+    560: "Giant",
+}
+
 
 def _clamp(value: float, low: float, high: float) -> float:
     return max(low, min(high, value))
@@ -51,6 +64,20 @@ class CapriState:
     perch_enabled: bool = True
     # Где по ширине окна сидеть: 0.21..0.69 (как PerchLeft..PerchRight в оригинале)
     perch_ratio: float = 0.45
+    # Fallback на панель задач, если окно не подходит
+    taskbar_fallback: bool = True
+    # Засыпать через N секунд бездействия
+    sleep_threshold: float = 180.0
+    # Напоминания и реакции на состояние системы
+    reminders_enabled: bool = True
+    reminder_minutes: int = 20
+    system_reactions_enabled: bool = True
+    # Файлы — пользовательский blacklist (список абсолютных путей)
+    file_blocked_paths: list = None  # type: ignore[assignment]
+
+    def __post_init__(self) -> None:
+        if self.file_blocked_paths is None:
+            self.file_blocked_paths = []
 
     def to_dict(self) -> dict:
         return {
@@ -71,6 +98,12 @@ class CapriState:
             "user_name": self.user_name,
             "perch_enabled": self.perch_enabled,
             "perch_ratio": self.perch_ratio,
+            "taskbar_fallback": self.taskbar_fallback,
+            "sleep_threshold": self.sleep_threshold,
+            "reminders_enabled": self.reminders_enabled,
+            "reminder_minutes": self.reminder_minutes,
+            "system_reactions_enabled": self.system_reactions_enabled,
+            "file_blocked_paths": list(self.file_blocked_paths or []),
         }
 
     @classmethod
@@ -81,15 +114,25 @@ class CapriState:
                 setattr(s, key, value)
         s.size = int(_clamp(int(s.size), MIN_SIZE, MAX_SIZE))
         s.perch_ratio = float(_clamp(float(s.perch_ratio), 0.21, 0.69))
+        s.sleep_threshold = float(_clamp(float(s.sleep_threshold), 30.0, 3600.0))
+        s.reminder_minutes = int(_clamp(int(s.reminder_minutes), 1, 1440))
         s.mood = int(_clamp(int(s.mood), 0, 100))
         s.energy = int(_clamp(int(s.energy), 0, 100))
         s.facing_left = bool(s.facing_left)
         s.perch_enabled = bool(s.perch_enabled)
+        s.taskbar_fallback = bool(s.taskbar_fallback)
         s.sound_enabled = bool(s.sound_enabled)
         s.animation_enabled = bool(s.animation_enabled)
         s.voice_enabled = bool(s.voice_enabled)
         s.chatter_enabled = bool(s.chatter_enabled)
         s.events_enabled = bool(s.events_enabled)
+        s.reminders_enabled = bool(s.reminders_enabled)
+        s.system_reactions_enabled = bool(s.system_reactions_enabled)
+        if not isinstance(s.file_blocked_paths, list):
+            s.file_blocked_paths = []
+        s.file_blocked_paths = [
+            str(p) for p in s.file_blocked_paths if p
+        ]
         return s
 
     def save(self, path: str) -> None:
