@@ -1,9 +1,0 @@
-{
-  "recommendations": [
-    "editorconfig.editorconfig",
-    "eamodio.gitlens",
-    "ms-azuretools.vscode-docker",
-    "yzhang.markdown-all-in-one",
-    "davidanson.vscode-markdownlint"
-  ]
-}
