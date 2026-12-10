@@ -1,7 +1,6 @@
 """Точка входа Capri Desktop Companion."""
 import os
 import sys
-import time
 import getpass
 
 # Корень проекта
@@ -10,8 +9,7 @@ if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
 from PyQt6.QtWidgets import QApplication, QSystemTrayIcon, QMenu
-from PyQt6.QtGui import QIcon, QPixmap
-from PyQt6.QtCore import Qt, QObject, pyqtSignal
+from PyQt6.QtGui import QIcon
 
 from core.state import CapriState
 from core.event_bus import EventBus
@@ -75,39 +73,25 @@ def main():
         elif any(w in title for w in ("chrome", "firefox", "edge", "browser", "opera")):
             bus.emit("animation", "idle")
             bus.emit("say", "browser")
-        elif any(w in title for w in ("steam",)):
-            bus.emit("animation", "idle")
-            bus.emit("say", "steam")
 
-    class Bridge(QObject):
-        window_changed = pyqtSignal(dict)
-
-    bridge = Bridge()
-    bridge.window_changed.connect(on_window_change)
-
-    def _track(meta):
-        bridge.window_changed.emit(meta)
-
-    wt = WindowTracker(_track, interval=3.0)
+    # Трекеры работают в GUI-потоке через QTimer, поэтому колбэки
+    # могут безопасно трогать виджеты без всяких «мостов».
+    wt = WindowTracker(on_window_change, interval=3.0)
     wt.start()
 
-    # Idle tracker через сигнал
     def on_idle(idle_sec):
         window.animator.load_clip("sleep")
         bus.emit("say", "sleep")
 
-    class IdleBridge(QObject):
-        idled = pyqtSignal(float)
+    def on_active(idle_sec):
+        if window.animator.current_name in ("sleep", "laydown", "laydown_blink", "perch_sleep"):
+            window.animator.load_clip("idle")
 
-    idle_bridge = IdleBridge()
-    idle_bridge.idled.connect(on_idle)
-
-    def _idle_cb(idle_sec):
-        idle_bridge.idled.emit(idle_sec)
-
-    it = IdleTracker(_idle_cb, threshold=180.0, poll=10.0)
+    it = IdleTracker(None, threshold=180.0, poll=10.0)
+    it.idled.connect(on_idle)
+    it.active.connect(on_active)
     it.start()
-    # уведомляем о активности при кликах
+    # уведомляем о активности при кликах по питомцу
     window.petted.connect(it.notify_activity)
 
     # Мониторинг процессов (опционально, лёгкий)
@@ -116,8 +100,14 @@ def main():
     pm = ProcessMonitor(on_procs, interval=30.0)
     pm.start()
 
-    # Сохранение при выходе
-    app.aboutToQuit.connect(lambda: state.save(state_path))
+    # Аккуратная остановка трекеров и сохранение состояния при выходе
+    def _shutdown():
+        wt.stop()
+        it.stop()
+        pm.stop()
+        state.save(state_path)
+
+    app.aboutToQuit.connect(_shutdown)
 
     sys.exit(app.exec())
 

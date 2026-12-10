@@ -1,38 +1,76 @@
-"""Отслеживание бездействия пользователя."""
+"""Отслеживание бездействия пользователя (QTimer в GUI-потоке).
+
+Использует системный GetLastInputInfo на Windows (через window_metadata),
+на других платформах — fallback на время последнего взаимодействия с
+приложением.
+"""
+from __future__ import annotations
+
 import time
-import threading
+
+from PyQt6.QtCore import QObject, QTimer, pyqtSignal
+
+from events.window_metadata import get_system_idle_seconds
 
 
-class IdleTracker:
-    def __init__(self, callback, threshold: float = 120.0, poll: float = 5.0):
+class IdleTracker(QObject):
+    idled = pyqtSignal(float)
+    active = pyqtSignal(float)
+
+    def __init__(
+        self,
+        callback,
+        threshold: float = 180.0,
+        poll: float = 5.0,
+        parent=None,
+    ):
+        super().__init__(parent)
         self.callback = callback
-        self.threshold = threshold
-        self.poll = poll
+        self.threshold = max(10.0, float(threshold))
+        self.poll = max(1.0, float(poll))
         self._running = False
-        self._thread = None
-        self._last_activity = time.time()
+        self._last_activity = 0.0
+        self._was_idle = False
+        self._primed = False
+        self._timer = QTimer(self)
+        self._timer.setInterval(int(self.poll * 1000))
+        self._timer.timeout.connect(self._tick)
 
-    def notify_activity(self):
-        self._last_activity = time.time()
-
-    def start(self):
+    def start(self) -> None:
         self._running = True
-        self._thread = threading.Thread(target=self._loop, daemon=True)
-        self._thread.start()
+        # На не-Windows системный idle недоступен, поэтому отсчёт ведём
+        # от запуска, а не от нуля эпохи (иначе мгновенно сработает sleep).
+        self._last_activity = time.time()
+        self._primed = False
+        self._timer.start()
+        self._tick()
 
-    def stop(self):
+    def stop(self) -> None:
         self._running = False
-        if self._thread:
-            self._thread.join(timeout=2)
+        self._timer.stop()
 
-    def _loop(self):
-        while self._running:
+    def notify_activity(self) -> None:
+        self._last_activity = time.time()
+
+    def _tick(self) -> None:
+        if not self._running:
+            return
+        idle = get_system_idle_seconds()
+        if idle is None:
             idle = time.time() - self._last_activity
-            if idle >= self.threshold:
-                try:
+
+        if not self._primed:
+            self._primed = True
+            self._last_activity = time.time() - idle
+            self._was_idle = idle >= self.threshold
+            return
+
+        if idle >= self.threshold:
+            if not self._was_idle:
+                self._was_idle = True
+                self.idled.emit(idle)
+                if self.callback is not None:
                     self.callback(idle)
-                except Exception:
-                    pass
-                # сбрасываем, чтобы не спамить
-                self._last_activity = time.time()
-            time.sleep(self.poll)
+        elif self._was_idle:
+            self._was_idle = False
+            self.active.emit(idle)

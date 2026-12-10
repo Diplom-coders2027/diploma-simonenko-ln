@@ -32,7 +32,7 @@ def get_active_window_metadata() -> dict:
                 proc = psutil.Process(pid)
                 name = proc.name()
                 exe = proc.exe()
-                cpu = proc.cpu_percent(interval=0.1)
+                cpu = proc.cpu_percent()
                 mem = proc.memory_info().rss // 1024 // 1024
             except Exception:
                 name, exe, cpu, mem = "?", "?", 0, 0
@@ -80,6 +80,36 @@ def get_active_window_metadata() -> dict:
     return meta
 
 
+def get_system_idle_seconds():
+    """Секунды с последнего ввода (Windows) или None на других ОС.
+
+    ``GetLastInputInfo`` считает мышь и клавиатуру глобально, поэтому
+    питомец засыпает, даже если трогали не его окно.
+    """
+    if platform.system() != "Windows":
+        return None
+    try:
+        import ctypes
+
+        class _LastInputInfo(ctypes.Structure):
+            _fields_ = [
+                ("cbSize", ctypes.c_uint),
+                ("dwTime", ctypes.c_uint),
+            ]
+
+        info = _LastInputInfo()
+        info.cbSize = ctypes.sizeof(info)
+        if not ctypes.windll.user32.GetLastInputInfo(ctypes.byref(info)):
+            return None
+        # GetTickCount64 надёжнее 32-битного GetTickCount: нет переполнения
+        # через 49 дней. dwTime всё ещё 32-битный, поэтому берём младшие биты.
+        now = int(ctypes.windll.kernel32.GetTickCount64()) & 0xFFFFFFFF
+        elapsed_ms = (now - int(info.dwTime)) & 0xFFFFFFFF
+        return max(0.0, elapsed_ms / 1000.0)
+    except Exception:
+        return None
+
+
 def get_process_list(limit: int = 20) -> list:
     """Список запущенных процессов (имя, pid, ram)."""
     try:
@@ -103,7 +133,9 @@ def get_system_info() -> dict:
     info = {}
     try:
         import psutil
-        info["CPU%"] = psutil.cpu_percent(interval=0.2)
+        # Без blocking interval: первый вызов может вернуть 0.0,
+        # зато не подвешивает GUI-поток на 200 мс.
+        info["CPU%"] = psutil.cpu_percent(interval=None)
         vm = psutil.virtual_memory()
         info["RAM всего (MB)"] = vm.total // 1024 // 1024
         info["RAM свободно (MB)"] = vm.available // 1024 // 1024

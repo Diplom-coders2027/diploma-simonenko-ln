@@ -35,7 +35,7 @@ class DialogueEngine:
                 cats.add(k)
         return sorted(cats)
 
-    def pick(self, category: str, state=None) -> Optional[str]:
+    def pick(self, category: str, state=None, _fallback: bool = False) -> Optional[str]:
         """Выбирает реплику из категории. Поддерживает phrases.json и dialogue_arch.json."""
         user = getattr(state, "user_name", "Лев") if state else "Лев"
         mood = getattr(state, "mood", 70) if state else 70
@@ -58,9 +58,9 @@ class DialogueEngine:
             if line:
                 return line
 
-        # 3. fallback: idle/greeting
-        if category != "idle":
-            return self.pick("idle", state)
+        # 3. fallback: idle/greeting (не больше одного раза, чтобы не зациклиться)
+        if category != "idle" and not _fallback:
+            return self.pick("idle", state, _fallback=True)
         return None
 
     def _pick_from_entry(self, entry, user: str, mood: int) -> Optional[str]:
