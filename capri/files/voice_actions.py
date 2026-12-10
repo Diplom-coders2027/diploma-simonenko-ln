@@ -182,7 +182,7 @@ class VoiceFileController:
         name = os.path.basename(path) or path
         confirmed = self._confirm(
             "Удалить файл?",
-            f"Точно удалить «{name}»?\n{path}\n\nДействие необратимо.",
+            f"Убрать «{name}» в корзину?\n{path}\n\nФайл можно будет вернуть из корзины.",
         )
         if not confirmed:
             self._notice("Ладно, не трогаю.", 2000)
@@ -200,7 +200,7 @@ class VoiceFileController:
         if self.drop_handler.last_path and os.path.normcase(self.drop_handler.last_path) == os.path.normcase(path):
             self.drop_handler.last_path = None
         self._say("file_delete")
-        self._notice(f"🗑 Удалено: {name}", 3500)
+        self._notice(f"🗑 В корзине: {name}", 3500)
         return True
 
     def move_file(self) -> bool:

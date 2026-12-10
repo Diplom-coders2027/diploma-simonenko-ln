@@ -19,6 +19,8 @@ from PyQt6.QtGui import QIcon
 from PyQt6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 
 from audio.player import AudioPlayer
+from colony import actions as colony_actions
+from colony.controller import ColonyController
 from core import fonts, paths
 from core.event_bus import EventBus
 from core.state import CapriState
@@ -26,7 +28,7 @@ from dialogue.chatter import RandomChatter
 from dialogue.random_events import RandomEventScheduler
 from events.idle_tracker import IdleTracker
 from events.perch_controller import PerchController
-from events.reminders import ReminderManager
+from events.reminders import REMINDER_CHOICES, ReminderManager
 from events.system_status import SystemStatusWatcher
 from events.mood_controller import MoodController
 from events.window_tracker import WindowTracker
@@ -78,6 +80,7 @@ def build_tray(
     app: QApplication,
     window: CapriWindow,
     voice: VoiceController,
+    colony=None,
 ) -> QSystemTrayIcon | None:
     """Трей-иконка: те же действия, что в контекстном меню."""
     if not QSystemTrayIcon.isSystemTrayAvailable():
@@ -115,14 +118,11 @@ def build_tray(
     act_sleep = menu.addAction("Спать")
     act_sleep.triggered.connect(window.toggle_sleep)
 
+    act_lie = menu.addAction("Лечь")
+    act_lie.triggered.connect(window.toggle_lie)
+
     remind_menu = menu.addMenu("⏰ Напомнить")
-    for minutes, title in (
-        (5, "Через 5 минут"),
-        (10, "Через 10 минут"),
-        (20, "Через 20 минут"),
-        (30, "Через полчаса"),
-        (60, "Через час"),
-    ):
+    for minutes, title in REMINDER_CHOICES:
         action = remind_menu.addAction(title)
         action.triggered.connect(
             lambda checked=False, value=minutes: window.reminder_requested.emit(value)
@@ -132,6 +132,19 @@ def build_tray(
     act_cancel_reminders.triggered.connect(
         lambda _checked=False: window.reminder_cancel_requested.emit()
     )
+
+    # Колония появляется в трее, только если контроллер подключён.
+    act_colony_spawn = act_colony_recall = None
+    if colony is not None:
+        colony_menu = menu.addMenu("🦠 Колония")
+        act_colony_spawn = colony_menu.addAction("🦠 Размножиться здесь…")
+        act_colony_spawn.triggered.connect(
+            lambda _checked=False: colony_actions.pick_spawn_folder(window, colony)
+        )
+        act_colony_recall = colony_menu.addAction("🧹 Собрать колонию")
+        act_colony_recall.triggered.connect(
+            lambda _checked=False: colony_actions.confirm_recall(window, colony)
+        )
 
     size_menu = menu.addMenu("Размер")
     for size in sorted(SIZE_NAMES):
@@ -156,7 +169,14 @@ def build_tray(
             else f"🎤 Слушать команду ({hotkey})"
         )
         act_sleep.setText("Разбудить" if window.sleeping else "Спать")
+        act_lie.setText("Встать" if window.lying else "Лечь")
+        act_lie.setEnabled(window.lying or (window.perched and not window.sleeping))
         act_perch.setEnabled(not window.dragging)
+        if act_colony_spawn is not None:
+            act_colony_spawn.setText(colony_actions.spawn_label(colony))
+            act_colony_spawn.setEnabled(not colony.sterile and not colony.busy)
+            act_colony_recall.setText(colony_actions.recall_label(colony))
+            act_colony_recall.setEnabled(bool(colony.members) and not colony.busy)
 
     menu.aboutToShow.connect(sync)
     tray.setContextMenu(menu)
@@ -170,6 +190,12 @@ def build_tray(
 
 
 def main() -> None:
+    if "--selfcheck" in sys.argv:
+        # Проверка сборки или флешки: окно питомца не запускается, результат — код выхода.
+        from core.selfcheck import run_selfcheck  # noqa: PLC0415
+
+        sys.exit(run_selfcheck(build_tray=build_tray))
+
     install_error_log()
 
     app = QApplication(sys.argv)
@@ -212,6 +238,8 @@ def main() -> None:
 
     mood.level_changed.connect(_on_mood_level)
     bus.on("mood", mood.interact)
+    # После перезапуска уровень не «меняется», сигнала не будет — синхронизируем сами.
+    glitch.set_active(mood.level == "bad")
 
     # --- напоминания и реакции на состояние системы -------------------
     reminders = ReminderManager(state, parent=app)
@@ -316,7 +344,28 @@ def main() -> None:
     window.chatter_enabled_requested.connect(chatter.set_enabled)
     window.events_enabled_requested.connect(random_events.set_enabled)
 
-    tray = build_tray(app, window, voice)
+    # --- колония: управляемое размножение в рамках профиля -----------
+    colony = ColonyController(paths.APP_DIR, paths.COLONY_PATH, state, parent=app)
+    window.attach_colony(colony)
+
+    def on_colony_spawned(path: str) -> None:
+        # Реплика в голосе Капри + где именно появилась копия.
+        line = window.engine.pick("colony_spawn", state) or "Размножилась!"
+        folder = os.path.dirname(path)
+        window.show_notice(
+            f"{line}\n🦠 {folder}  ({len(colony.members)} из {colony.max_members})",
+            6500,
+        )
+        bus.emit("mood", 4)
+
+    colony.spawned.connect(on_colony_spawned)
+    colony.refused.connect(lambda reason: window.show_notice(f"🚫 {reason}", 4500))
+    colony.recalled.connect(
+        lambda count: bus.emit("say", "colony_recall") if count else None
+    )
+    colony.changed.connect(lambda _count: window.refresh_menu())
+
+    tray = build_tray(app, window, voice, colony)
 
     # --- активное окно ------------------------------------------------
     def on_window_change(meta: dict) -> None:
@@ -331,9 +380,16 @@ def main() -> None:
     tracker.start()
 
     # --- сон по системному простою -----------------------------------
-    idle = IdleTracker(threshold=180.0, poll=5.0)
+    # Порог берём из state.json: apply_runtime_settings() вызывается только
+    # при сохранении настроек, поэтому захардкоженные 180 с его не заменили бы.
+    idle = IdleTracker(threshold=state.sleep_threshold, poll=5.0)
+    # На половине пути ко сну Капри ложится на кромку; вернулся раньше — садится.
+    idle.drowsy.connect(
+        lambda _seconds: window.lie_down(say_it=False) if state.lie_down_enabled else None
+    )
     idle.idled.connect(lambda _seconds: window.go_to_sleep())
     idle.active.connect(lambda _seconds: window.wake_up())
+    idle.rested.connect(lambda _seconds: window.sit_up())
     window.activity.connect(idle.notify_activity)
     idle.start()
 
@@ -369,6 +425,9 @@ def main() -> None:
         system_status.stop()
         reminders.cancel_all()
         voice.shutdown()
+        # Фоновое копирование не рвём посреди файла: контроллер сам отменяет
+        # работу и убирает временную папку.
+        colony.shutdown()
         if tray is not None:
             tray.hide()
 

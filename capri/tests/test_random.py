@@ -25,7 +25,7 @@ from dialogue.random_events import (
 )
 from dialogue.scheduler import next_delay, weighted_pick
 from events.perch_controller import usable_taskbar
-from events.reminders import clamp_minutes, preset_text
+from events.reminders import REMINDER_CHOICES, REMINDER_PRESETS, clamp_minutes, preset_text
 from events.system_status import should_warn_battery, should_warn_cpu
 from overlay.animator import CLIP_TABLE
 
@@ -131,6 +131,14 @@ class ReminderHelpersTest(unittest.TestCase):
         self.assertIn("Пять минут", preset_text(5))
         self.assertTrue(preset_text(7).strip())
         self.assertTrue(preset_text(20).strip())
+
+    def test_menu_presets_match_phrases(self) -> None:
+        """Оба меню берут пункты из REMINDER_CHOICES — у каждого есть своя фраза."""
+        self.assertTrue(REMINDER_CHOICES)
+        self.assertEqual(
+            [minutes for minutes, _title in REMINDER_CHOICES],
+            sorted(REMINDER_PRESETS),
+        )
 
     def test_system_warning_thresholds(self) -> None:
         self.assertTrue(should_warn_battery(15, False))

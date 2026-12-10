@@ -6,6 +6,7 @@ import os
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -185,6 +186,48 @@ class ModelSearchTest(unittest.TestCase):
             self._make_model(folder, "vosk-model-small-en-us-0.15")
             russian = self._make_model(folder, "vosk-model-small-ru-0.22")
             self.assertEqual(find_model(folder), os.path.abspath(russian))
+
+
+class VoiceAvailabilityTest(unittest.TestCase):
+    """Голоса может не быть в сборке (lite): это объясняется словами, а не падением."""
+
+    def test_multimedia_available_matches_environment(self) -> None:
+        from PyQt6.QtMultimedia import QAudioSource  # noqa: F401
+
+        from voice.recorder import multimedia_available
+
+        self.assertTrue(multimedia_available())
+
+    def test_missing_multimedia_is_detected(self) -> None:
+        from voice import recorder
+
+        with patch.object(recorder.importlib.util, "find_spec", return_value=None):
+            self.assertFalse(recorder.multimedia_available())
+
+    def test_recorder_explains_missing_multimedia(self) -> None:
+        from voice.recorder import PushToTalkRecorder
+        from voice.model import NO_MULTIMEDIA
+
+        recorder = PushToTalkRecorder()
+        failures: list[str] = []
+        recorder.failed.connect(failures.append)
+
+        def no_multimedia():
+            raise ImportError("No Qt Multimedia in this build")
+
+        with patch("voice.recorder._multimedia", no_multimedia):
+            self.assertFalse(recorder.start())
+        self.assertEqual(failures, [NO_MULTIMEDIA])
+        self.assertFalse(recorder.is_recording)
+
+    def test_setup_hint_depends_on_build(self) -> None:
+        from voice import model
+
+        self.assertIn("pip install", model.setup_hint())
+        with patch.object(model.paths, "FROZEN", True):
+            hint = model.setup_hint()
+        self.assertIn("build.bat", hint)
+        self.assertNotIn("pip install", hint)
 
 
 if __name__ == "__main__":

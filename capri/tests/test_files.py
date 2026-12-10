@@ -7,12 +7,36 @@ import os
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if ROOT not in sys.path:
     sys.path.insert(0, ROOT)
 
-from files.manager import FileAccessError, FileManager, SYSTEM_PATHS
+from files.manager import PERMANENT, FileAccessError, FileManager, SYSTEM_PATHS
+
+
+def make_fake_bin() -> "FakeBin":
+    """Корзина для тестов в отдельной временной папке."""
+    return FakeBin(tempfile.mkdtemp(prefix="capri_fake_bin_"))
+
+
+class FakeBin:
+    """Корзина для тестов: «удалённое» переносится сюда, как в настоящую.
+
+    Настоящую корзину Windows тесты не трогают: в ней остаются только файлы,
+    которые удалил сам пользователь.
+    """
+
+    def __init__(self, root: str) -> None:
+        self.root = root
+        os.makedirs(root, exist_ok=True)
+        self.items: list = []
+
+    def __call__(self, path: str) -> None:
+        target = os.path.join(self.root, os.path.basename(path))
+        os.replace(path, target)
+        self.items.append(target)
 
 
 class TestFileManagerBasic(unittest.TestCase):
@@ -20,11 +44,13 @@ class TestFileManagerBasic(unittest.TestCase):
 
     def setUp(self):
         self.tmp = tempfile.mkdtemp()
-        self.fm = FileManager(workspace=self.tmp)
+        self.bin = make_fake_bin()
+        self.fm = FileManager(workspace=self.tmp, recycler=self.bin)
 
     def tearDown(self):
         import shutil
         shutil.rmtree(self.tmp, ignore_errors=True)
+        shutil.rmtree(self.bin.root, ignore_errors=True)
 
     def test_create_and_read(self):
         path = self.fm.create_file("hello.txt", "world")
@@ -61,13 +87,16 @@ class TestFileManagerBasic(unittest.TestCase):
         with self.assertRaises(FileExistsError):
             self.fm.move(src, dst)
 
-    def test_delete(self):
+    def test_delete_goes_to_recycle_bin(self):
         self.fm.create_file("del.txt")
         self.assertTrue(self.fm.delete("del.txt"))
         self.assertFalse(os.path.exists(os.path.join(self.tmp, "del.txt")))
+        self.assertEqual(self.bin.items, [os.path.join(self.bin.root, "del.txt")])
+        self.assertTrue(os.path.exists(os.path.join(self.bin.root, "del.txt")))
 
     def test_delete_nonexistent(self):
         self.assertFalse(self.fm.delete("ghost.txt"))
+        self.assertEqual(self.bin.items, [])
 
     def test_copy_file(self):
         self.fm.create_file("src.txt", "copy me")
@@ -409,6 +438,7 @@ class TestVoiceFileController(unittest.TestCase):
         self.workspace = os.path.join(self.tmp, "ws")
         self.other_dir = os.path.join(self.tmp, "other")
         self.blocked_dir = os.path.join(self.tmp, "blocked")
+        self.bin = make_fake_bin()
         os.makedirs(self.workspace, exist_ok=True)
         os.makedirs(self.other_dir, exist_ok=True)
         os.makedirs(self.blocked_dir, exist_ok=True)
@@ -416,6 +446,7 @@ class TestVoiceFileController(unittest.TestCase):
     def tearDown(self):
         import shutil
         shutil.rmtree(self.tmp, ignore_errors=True)
+        shutil.rmtree(self.bin.root, ignore_errors=True)
 
     def _make_controller(
         self,
@@ -444,6 +475,7 @@ class TestVoiceFileController(unittest.TestCase):
             say_fn=lambda cat: said.append(cat),
             notice_fn=lambda text, ms: noticed.append(text),
             rng=FixedRng(),
+            recycler=self.bin,
         )
         ctrl = VoiceFileController(
             drop_handler=drop,
@@ -478,6 +510,9 @@ class TestVoiceFileController(unittest.TestCase):
         self.assertFalse(os.path.exists(target))
         self.assertIsNone(drop.last_path)
         self.assertIn("file_delete", said)
+        # Файл не стёрт, а лежит в корзине — его можно вернуть.
+        self.assertEqual(self.bin.items, [os.path.join(self.bin.root, "bye.txt")])
+        self.assertTrue(os.path.exists(self.bin.items[0]))
 
     def test_delete_picks_file_when_no_last_path(self):
         target = os.path.join(self.workspace, "picked.txt")
@@ -627,6 +662,152 @@ class TestVoiceFileController(unittest.TestCase):
         self.assertFalse(ctrl.delete_file())
         self.assertTrue(os.path.exists(src))
         self.assertIn("file_bad_mood", said)
+        self.assertEqual(self.bin.items, [])
+
+
+class TestRecycleBin(unittest.TestCase):
+    """Удаление в корзину. Системный вызов подменяем: корзину Windows не трогаем."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.bin = make_fake_bin()
+
+    def tearDown(self):
+        import shutil
+        shutil.rmtree(self.tmp, ignore_errors=True)
+        shutil.rmtree(self.bin.root, ignore_errors=True)
+
+    def test_recycler_refusal_keeps_file(self):
+        def locked(path):
+            raise PermissionError("корзина заперта")
+
+        fm = FileManager(workspace=self.tmp, recycler=locked)
+        path = fm.create_file("keep.txt", "data")
+        with self.assertRaises(PermissionError):
+            fm.delete(path)
+        self.assertTrue(os.path.exists(path))
+        self.assertEqual(fm.read_text(path), "data")
+
+    def test_recycler_must_actually_remove_the_file(self):
+        fm = FileManager(workspace=self.tmp, recycler=lambda path: None)  # ничего не делает
+        path = fm.create_file("ghost.txt")
+        with self.assertRaises(OSError):
+            fm.delete(path)
+        self.assertTrue(os.path.exists(path))
+
+    def test_folder_goes_to_bin_as_a_whole(self):
+        fm = FileManager(workspace=self.tmp, recycler=self.bin)
+        folder = fm.create_dir("notes")
+        with open(os.path.join(folder, "a.txt"), "w", encoding="utf-8") as f:
+            f.write("a")
+        self.assertTrue(fm.delete("notes"))
+        self.assertFalse(os.path.exists(folder))
+        self.assertTrue(os.path.exists(os.path.join(self.bin.root, "notes", "a.txt")))
+
+    def test_permanent_mode_bypasses_the_bin(self):
+        fm = FileManager(workspace=self.tmp, recycler=PERMANENT)
+        path = fm.create_file("gone.txt")
+        self.assertTrue(fm.delete(path))
+        self.assertFalse(os.path.exists(path))
+        self.assertEqual(self.bin.items, [])
+
+    def test_blocked_paths_never_reach_the_recycler(self):
+        import shutil
+        locked_dir = tempfile.mkdtemp(prefix="capri_locked_")
+        try:
+            fm = FileManager(workspace=self.tmp, blocked_paths=[locked_dir], recycler=self.bin)
+            secret = os.path.join(locked_dir, "secret.txt")
+            with open(secret, "w", encoding="utf-8") as f:
+                f.write("top secret")
+            with self.assertRaises(FileAccessError):
+                fm.delete(secret)
+            self.assertTrue(os.path.exists(secret))
+            self.assertEqual(self.bin.items, [])
+        finally:
+            shutil.rmtree(locked_dir, ignore_errors=True)
+
+    @unittest.skipUnless(sys.platform == "win32", "корзина — только Windows")
+    def test_default_on_windows_is_the_recycle_bin(self):
+        import files.manager as manager
+
+        with patch.object(manager, "_send_to_recycle_bin", side_effect=self.bin) as send:
+            fm = FileManager(workspace=self.tmp)
+            path = fm.create_file("doc.txt")
+            self.assertTrue(fm.delete(path))
+        send.assert_called_once_with(path)
+        self.assertEqual(self.bin.items, [os.path.join(self.bin.root, "doc.txt")])
+
+    @unittest.skipUnless(sys.platform == "win32", "корзина — только Windows")
+    def test_remote_drive_is_refused(self):
+        import files.manager as manager
+
+        with patch.object(manager, "_drive_is_local", return_value=False):
+            fm = FileManager(workspace=self.tmp)
+            path = fm.create_file("net.txt", "data")
+            with self.assertRaises(OSError):
+                fm.delete(path)
+        self.assertTrue(os.path.exists(path))
+
+    def test_other_systems_have_no_bin(self):
+        import files.manager as manager
+
+        with patch.object(sys, "platform", "linux"):
+            self.assertIsNone(manager.default_recycler(os.path.join(self.tmp, "doc.txt")))
+
+    @unittest.skipUnless(sys.platform == "win32", "SHFileOperation — только Windows")
+    def test_shell_call_carries_double_null_path_and_safe_flags(self):
+        import ctypes
+        import files.manager as manager
+
+        full = os.path.abspath(os.path.join(self.tmp, "target with пробел.txt"))
+        with open(full, "w", encoding="utf-8") as f:
+            f.write("data")
+        seen = {}
+
+        def shell(byref_op):
+            # Настоящий ctypes сам превращает byref в структуру; подмене помогаем.
+            op = byref_op._obj
+            seen["func"] = op.wFunc
+            seen["flags"] = op.fFlags
+            # Читаем строку по указателю из самого поля pFrom: значение
+            # op.pFrom — уже Python-строка, по нему двойной нуль не проверить.
+            field = ctypes.addressof(op) + type(op).pFrom.offset
+            pointer = ctypes.c_void_p.from_address(field).value
+            buffer = (ctypes.c_wchar * (len(full) + 4)).from_address(pointer)
+            seen["raw"] = buffer[:]
+            os.replace(full, os.path.join(self.bin.root, "moved.txt"))
+            return 0
+
+        with patch.object(ctypes.windll.shell32, "SHFileOperationW", shell):
+            manager._send_to_recycle_bin(full)
+
+        self.assertEqual(seen["func"], 3)  # FO_DELETE
+        # FOF_ALLOWUNDO: убрать в корзину; FOF_WANTNUKEWARNING: не стирать молча.
+        self.assertTrue(seen["flags"] & 0x0040)
+        self.assertTrue(seen["flags"] & 0x4000)
+        # Путь — абсолютный, с двойным нулём в конце, как требует SHFileOperation.
+        self.assertEqual(seen["raw"][: len(full)], full)
+        self.assertTrue(seen["raw"].endswith("\0\0"))
+
+    @unittest.skipUnless(sys.platform == "win32", "SHFileOperation — только Windows")
+    def test_declined_or_failed_shell_call_raises(self):
+        import ctypes
+        import files.manager as manager
+
+        for outcome in ({"aborted": 1, "code": 0}, {"aborted": 0, "code": 0x78}):
+            with self.subTest(outcome=outcome):
+                full = os.path.abspath(os.path.join(self.tmp, "keep.txt"))
+                with open(full, "w", encoding="utf-8") as f:
+                    f.write("data")
+
+                def shell(byref_op, outcome=outcome):
+                    byref_op._obj.fAnyOperationsAborted = outcome["aborted"]
+                    return outcome["code"]
+
+                with patch.object(ctypes.windll.shell32, "SHFileOperationW", shell):
+                    with self.assertRaises(OSError):
+                        manager._send_to_recycle_bin(full)
+                self.assertTrue(os.path.exists(full))
 
 
 if __name__ == "__main__":

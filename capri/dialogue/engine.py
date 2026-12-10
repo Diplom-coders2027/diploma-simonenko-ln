@@ -22,10 +22,6 @@ class DialogueEngine:
         except Exception:
             return default
 
-    def reload(self):
-        self._phrases = self._load_json(self.phrases_path, {})
-        self._arch = self._load_json(self.arch_path, {})
-
     def categories(self) -> list:
         cats = set()
         if isinstance(self._phrases, dict):

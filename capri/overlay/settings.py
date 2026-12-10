@@ -29,6 +29,7 @@ from PyQt6.QtWidgets import (
 
 from core import fonts
 from core.state import SIZE_NAMES, CapriState
+from colony.policy import MAX_MEMBERS
 from events.mood_controller import mood_level
 from files.settings_widget import FileSettingsWidget
 
@@ -202,9 +203,10 @@ def _build_stylesheet() -> str:
 class SettingsDialog(QDialog):
     action_requested = pyqtSignal(str)
 
-    def __init__(self, state: CapriState, parent=None):
+    def __init__(self, state: CapriState, colony=None, parent=None):
         super().__init__(parent)
         self.state = state
+        self.colony = colony
         self.setWindowTitle("Настройки Капри")
         self.setModal(True)
         self.setStyleSheet(_build_stylesheet())
@@ -285,6 +287,10 @@ class SettingsDialog(QDialog):
         self.sleep_threshold.setValue(int(getattr(state, "sleep_threshold", 180)))
         sleep_form.addRow("Засыпать через:", self.sleep_threshold)
 
+        self.lie_down_enabled = QCheckBox("Ложиться на кромке, пока ждёт сна")
+        self.lie_down_enabled.setChecked(bool(getattr(state, "lie_down_enabled", True)))
+        sleep_form.addRow(self.lie_down_enabled)
+
         layout.addWidget(sleep_box)
 
         # --- Реплики и события ------------------------------------------
@@ -359,6 +365,34 @@ class SettingsDialog(QDialog):
 
         layout.addWidget(voice_box)
 
+        # --- Колония ------------------------------------------------------
+        colony_box = QGroupBox("Колония")
+        colony_form = QFormLayout(colony_box)
+
+        colony_hint = QLabel(
+            "Капри может создать копии себя в папках вашего профиля — не в системных,"
+            " не в заблокированных и не в синхронизируемых с облаком."
+            " Копии не запускаются сами и не размножаются дальше."
+        )
+        colony_hint.setWordWrap(True)
+        colony_hint.setStyleSheet("color: rgba(246,236,255,160); font-size: 11px;")
+        colony_form.addRow(colony_hint)
+
+        count = len(colony.members) if colony is not None else 0
+        limit = colony.max_members if colony is not None else MAX_MEMBERS
+        self._colony_limit = limit
+        self.colony_label = QLabel()
+        self.btn_recall = QPushButton("🧹 Собрать колонию")
+        self.btn_recall.clicked.connect(lambda: self.action_requested.emit("colony_recall"))
+        colony_form.addRow("Особей:", self.colony_label)
+        colony_form.addRow(self.btn_recall)
+        if colony is not None:
+            # Счётчик живой: «Собрать колонию» можно нажать прямо отсюда.
+            colony.changed.connect(self._sync_colony)
+        self._sync_colony(count)
+
+        layout.addWidget(colony_box)
+
         # --- Файлы -------------------------------------------------------
         self.file_settings = FileSettingsWidget(state)
         layout.addWidget(self.file_settings)
@@ -402,6 +436,17 @@ class SettingsDialog(QDialog):
         self.setMinimumWidth(500)
         self.setMinimumHeight(580)
 
+    def _sync_colony(self, count: int | None = None) -> None:
+        """Счётчик копий в группе «Колония»."""
+        if self.colony is not None:
+            count = len(self.colony.members)
+            if self.colony.sterile:
+                self.colony_label.setText("Это копия: размножается только оригинал")
+                self.btn_recall.setEnabled(False)
+                return
+        self.colony_label.setText(f"{count or 0} из {self._colony_limit}")
+        self.btn_recall.setEnabled(bool(count) and self.colony is not None)
+
     def values(self) -> Dict[str, object]:
         """Снимок значений диалога; состояние пока не меняется."""
         selected_size = self.size_combo.currentData()
@@ -410,6 +455,7 @@ class SettingsDialog(QDialog):
             "taskbar_fallback": bool(self.taskbar_fallback.isChecked()),
             "perch_ratio": self.perch_ratio.value() / 100.0,
             "sleep_threshold": float(self.sleep_threshold.value()),
+            "lie_down_enabled": bool(self.lie_down_enabled.isChecked()),
             "chatter_enabled": bool(self.chatter_enabled.isChecked()),
             "events_enabled": bool(self.events_enabled.isChecked()),
             "system_reactions_enabled": bool(

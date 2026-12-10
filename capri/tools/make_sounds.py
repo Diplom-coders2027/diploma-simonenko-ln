@@ -15,13 +15,17 @@ RATE = 22050
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT = os.path.join(ROOT, "assets", "sounds")
 
+# Плеер (winsound) не умеет менять громкость, поэтому тот же множитель,
+# с которым раньше играл QSoundEffect, зашит в сами WAV.
+PLAY_GAIN = 0.6
+
 
 def write(name: str, samples: list[float], volume: float = 0.22) -> None:
     os.makedirs(OUT, exist_ok=True)
     path = os.path.join(OUT, name + ".wav")
     frames = bytearray()
     for value in samples:
-        clipped = max(-1.0, min(1.0, value * volume))
+        clipped = max(-1.0, min(1.0, value * volume * PLAY_GAIN))
         frames += struct.pack("<h", int(clipped * 32767))
     with wave.open(path, "wb") as wav:
         wav.setnchannels(1)
@@ -67,6 +71,27 @@ def mix(a: list[float], b: list[float]) -> list[float]:
     return [(a[i] if i < len(a) else 0.0) + (b[i] if i < len(b) else 0.0) for i in range(size)]
 
 
+def step(seed: int = 11) -> list[float]:
+    """Шаг: короткий шорох ступни и низкий удар пятки о кромку."""
+    rng = random.Random(seed)
+    total = int(RATE * 0.11)
+    out = []
+    hold = 0.0
+    phase = 0.0
+    for i in range(total):
+        if i % 6 == 0:  # грубый шум: значение держится несколько сэмплов
+            hold = rng.uniform(-1.0, 1.0)
+        t = i / max(1, total - 1)
+        # Шум гаснет быстро, удар пятки звучит чуть дольше.
+        attack = min(1.0, i / (RATE * 0.003))
+        env_noise = attack * math.exp(-28.0 * t)
+        env_thud = attack * math.exp(-9.0 * t)
+        freq = 180.0 - 90.0 * t
+        phase += 2 * math.pi * freq / RATE
+        out.append(0.55 * hold * env_noise + 0.6 * math.sin(phase) * env_thud)
+    return out
+
+
 def main() -> None:
     write("say", tone(1180, 1320, 0.045, "square"), 0.10)
     write("click", mix(tone(900, 1500, 0.055, "square"), noise(0.03)), 0.16)
@@ -74,6 +99,8 @@ def main() -> None:
     write("glitch", mix(noise(0.14, seed=3), tone(180, 120, 0.14, "square")), 0.26)
     write("sleep", tone(440, 210, 0.38), 0.18)
     write("wake", tone(330, 700, 0.26), 0.20)
+    # Шаги звучат два раза в секунду: тихо и коротко, чтобы не утомлять.
+    write("step", step(), 0.15)
 
 
 if __name__ == "__main__":

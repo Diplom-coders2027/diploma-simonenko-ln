@@ -46,7 +46,9 @@ APPS: dict[str, dict[str, object]] = {
         "name": "Telegram",
         "args": [],
     },
-    "открой дискорд": {
+    # «открой дискорд» не использовать: слова «дискорд» нет в словаре модели
+    # Vosk, фраза не распознаётся вовсе.
+    "открой чат": {
         "path": r"%LOCALAPPDATA%\Discord\app-*\Discord.exe",
         "name": "Discord",
         "args": [],

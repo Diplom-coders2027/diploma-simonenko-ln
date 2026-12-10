@@ -50,6 +50,8 @@ SELF_TEST_ALIASES = [
     ("file_copy", "скопируй файл"),
     ("file_create", "создай файл"),
     ("file_workspace", "рабочая папка"),
+    ("launch_site:открой код", "открой код"),
+    ("launch_app:открой чат", "открой чат"),
 ]
 
 

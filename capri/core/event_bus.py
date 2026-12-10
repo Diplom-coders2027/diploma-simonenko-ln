@@ -9,13 +9,6 @@ class EventBus:
     def on(self, event: str, callback: Callable) -> None:
         self._listeners.setdefault(event, []).append(callback)
 
-    def off(self, event: str, callback: Callable) -> None:
-        if event in self._listeners:
-            try:
-                self._listeners[event].remove(callback)
-            except ValueError:
-                pass
-
     def emit(self, event: str, *args, **kwargs) -> None:
         for cb in list(self._listeners.get(event, [])):
             try:

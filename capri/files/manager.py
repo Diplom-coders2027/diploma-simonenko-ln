@@ -9,18 +9,22 @@
 3. Всё остальное — разрешено. Капри читает файлы на всём ПК
    (Documents, Desktop, Downloads, сетевые диски и т.д.).
 
-Права на запись ограничены домашней папкой пользователя + тем,
-что явно передано как workspace. Чтение — везде.
+Запись дополнительно ограничена: исполняемые файлы и скрипты
+(_READONLY_EXTS) не изменяются никогда; системные папки и blacklist
+запрещены и для чтения, и для записи.
+
+Удаление идёт в корзину: на Windows — через SHFileOperation, на остальных
+системах корзины нет, и файлы убираются насовсем. Молча стереть то, что
+в корзину не помещается (сетевой диск, отключённая корзина), Капри не может.
 """
 from __future__ import annotations
 
-import hashlib
-import mimetypes
 import os
 import platform
 import shutil
+import sys
 from datetime import datetime
-from typing import Sequence
+from typing import Callable, Final, Optional, Sequence
 
 
 # ---------------------------------------------------------------------------
@@ -60,6 +64,93 @@ def _system_paths() -> list[str]:
 
 
 SYSTEM_PATHS: list[str] = _system_paths()
+
+# ---------------------------------------------------------------------------
+# Корзина (Windows)
+# ---------------------------------------------------------------------------
+Recycler = Callable[[str], None]
+# Значение ``recycler``: удалять насовсем, без корзины (нужно только тестам).
+PERMANENT: Final = object()
+
+_FO_DELETE = 3
+_FOF_SILENT = 0x0004
+_FOF_NOCONFIRMATION = 0x0010
+_FOF_ALLOWUNDO = 0x0040
+_FOF_NOERRORUI = 0x0400
+# Если в корзину файл не помещается, Windows переспросит, а не сотрёт молча.
+_FOF_WANTNUKEWARNING = 0x4000
+
+_DRIVE_REMOVABLE = 2
+_DRIVE_FIXED = 3
+_LOCAL_DRIVES = (_DRIVE_REMOVABLE, _DRIVE_FIXED)
+
+
+def _drive_is_local(path: str) -> bool:
+    """Локальный ли диск (жёсткий или флешка): корзина бывает только на таких."""
+    root = os.path.splitdrive(os.path.abspath(path))[0] + os.sep
+    try:
+        import ctypes  # noqa: PLC0415
+
+        return ctypes.windll.kernel32.GetDriveTypeW(root) in _LOCAL_DRIVES
+    except Exception:  # noqa: BLE001 - без Win32 диск считается чужим
+        return False
+
+
+def _send_to_recycle_bin(path: str) -> None:
+    """Убрать файл или папку в корзину через SHFileOperation.
+
+    При любой неудаче кидает OSError, и файл остаётся на месте: насовсем
+    эта функция ничего не удаляет.
+    """
+    import ctypes  # noqa: PLC0415
+    from ctypes import wintypes  # noqa: PLC0415
+
+    class _FileOp(ctypes.Structure):
+        _fields_ = [
+            ("hwnd", wintypes.HWND),
+            ("wFunc", wintypes.UINT),
+            ("pFrom", wintypes.LPCWSTR),
+            ("pTo", wintypes.LPCWSTR),
+            # FILEOP_FLAGS — два байта: с UINT структура на x64 съезжает по выравниванию.
+            ("fFlags", wintypes.WORD),
+            ("fAnyOperationsAborted", wintypes.BOOL),
+            ("hNameMappings", wintypes.LPVOID),
+            ("lpszProgressTitle", wintypes.LPCWSTR),
+        ]
+
+    # Список путей заканчивается двойным нулём; create_unicode_buffer добавляет свой.
+    source = ctypes.create_unicode_buffer(os.path.abspath(path) + "\0")
+    op = _FileOp()
+    op.hwnd = None
+    op.wFunc = _FO_DELETE
+    op.pFrom = ctypes.cast(source, wintypes.LPCWSTR)
+    op.pTo = None
+    op.fFlags = (
+        _FOF_ALLOWUNDO
+        | _FOF_WANTNUKEWARNING
+        | _FOF_NOCONFIRMATION
+        | _FOF_SILENT
+        | _FOF_NOERRORUI
+    )
+    operation = ctypes.windll.shell32.SHFileOperationW
+    operation.argtypes = [ctypes.POINTER(_FileOp)]
+    operation.restype = ctypes.c_int
+    code = operation(ctypes.byref(op))
+    if code != 0:
+        raise OSError(f"Корзина не приняла «{path}» (код {code})")
+    if op.fAnyOperationsAborted:
+        raise OSError(f"Удаление в корзину отменено: «{path}»")
+
+
+def _refuse_not_local(path: str) -> None:
+    raise OSError(f"«{path}» не на локальном диске, корзины там нет — насовсем не удаляю")
+
+
+def default_recycler(path: str) -> Optional[Recycler]:
+    """Как убирать файл, если вызывающий не выбрал: корзина там, где она есть."""
+    if sys.platform != "win32":
+        return None
+    return _send_to_recycle_bin if _drive_is_local(path) else _refuse_not_local
 
 # Расширения файлов, которые Капри никогда не изменяет (только читает/показывает)
 _READONLY_EXTS = {
@@ -115,17 +206,27 @@ class FileManager:
         workspace: рабочая папка для относительных путей (по умолч. cwd).
         blocked_paths: список дополнительных заблокированных путей
             (обновляется из CapriState.file_blocked_paths).
+        recycler: чем убирать файлы в корзину — функция ``path -> None``.
+            ``None`` — корзина по умолчанию (Windows); ``PERMANENT`` —
+            удалять насовсем, без корзины.
     """
 
     def __init__(
         self,
         workspace: str | None = None,
         blocked_paths: Sequence[str] = (),
+        recycler: object = None,
     ) -> None:
         self.workspace = os.path.abspath(workspace or os.getcwd())
-        os.makedirs(self.workspace, exist_ok=True)
+        # Рабочая папка может быть недоступна для записи (Capri запущена с флешки
+        # «только чтение»): чтение при этом должно работать, ошибку вернёт запись.
+        try:
+            os.makedirs(self.workspace, exist_ok=True)
+        except OSError:
+            pass
         self.home = os.path.expanduser("~")
         self._blocked: list[str] = []
+        self._recycler = recycler
         self.set_blocked_paths(blocked_paths)
 
     # --- конфигурация --------------------------------------------------
@@ -214,6 +315,10 @@ class FileManager:
 
         st = os.stat(full)
         is_dir = os.path.isdir(full)
+        # mimetypes при первом обращении читает реестр Windows (~40 мс):
+        # на старте он не нужен, только здесь.
+        import mimetypes  # noqa: PLC0415
+
         mime = mimetypes.guess_type(full)[0] if not is_dir else None
         ext = os.path.splitext(full)[1].lower() if not is_dir else ""
 
@@ -238,6 +343,10 @@ class FileManager:
         # sha256 для небольших файлов
         if st.st_size <= _SHA256_LIMIT:
             try:
+                # Импорт с лёту: hashlib при загрузке тянет OpenSSL (libcrypto),
+                # который на старте не нужен — только здесь, для упавших на Капри файлов.
+                import hashlib  # noqa: PLC0415
+
                 h = hashlib.sha256()
                 with open(full, "rb") as f:
                     for chunk in iter(lambda: f.read(65536), b""):
@@ -313,13 +422,25 @@ class FileManager:
         return full
 
     def delete(self, path: str) -> bool:
+        """Убрать файл или папку — в корзину, где она есть. False, если пути нет.
+
+        Если корзина отказала (нет прав, сетевой диск), кидает OSError,
+        и файл остаётся на месте.
+        """
         full = self._safe_write(path)
         if not os.path.exists(full):
             return False
-        if os.path.isdir(full) and not os.path.islink(full):
+        recycler = self._recycler
+        if recycler is None:
+            recycler = default_recycler(full)
+        if recycler is not PERMANENT and recycler is not None:
+            recycler(full)
+        elif os.path.isdir(full) and not os.path.islink(full):
             shutil.rmtree(full)
         else:
             os.remove(full)
+        if os.path.lexists(full):
+            raise OSError(f"Не удалось убрать «{full}»")
         return True
 
     def rename(self, src: str, dst: str) -> str:

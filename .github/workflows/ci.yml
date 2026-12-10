@@ -28,7 +28,9 @@ jobs:
           python -m pip install -r requirements.txt
 
       - name: Byte-compile
-        run: python -m compileall -q core dialogue events files overlay voice tools main.py
+        run: |
+          python -m compileall -q audio colony core dialogue events files overlay voice tools main.py tests
+          python -m py_compile Capri.spec
 
       - name: Unit tests
         run: python -m unittest discover -s tests -v
@@ -37,3 +39,9 @@ jobs:
         env:
           QT_QPA_PLATFORM: offscreen
         run: python tools/smoke_offscreen.py
+
+      # Самопроверка «всё ли на месте»: ассеты, спрайты, шрифты, звуки, Win32, окно, трей.
+      - name: Selfcheck
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: python main.py --selfcheck

@@ -25,6 +25,8 @@ class FileDropHandler:
         state: CapriState (читает file_blocked_paths).
         say_fn: callback(category: str) — Капри говорит реплику.
         notice_fn: callback(text: str, ms: int) — уведомление без анимации.
+        recycler: чем убирать файлы в корзину (см. FileManager); по умолчанию —
+            системная корзина.
     """
 
     def __init__(
@@ -33,11 +35,13 @@ class FileDropHandler:
         say_fn: Callable[[str], None],
         notice_fn: Callable[[str, int], None],
         rng=None,
+        recycler: object = None,
     ) -> None:
         self.state = state
         self._say = say_fn
         self._notice = notice_fn
         self._rng = rng or random
+        self._recycler = recycler
         self._manager = self._make_manager()
         self.last_path: Optional[str] = None
 
@@ -45,6 +49,7 @@ class FileDropHandler:
         return FileManager(
             workspace=os.path.expanduser("~"),
             blocked_paths=list(self.state.file_blocked_paths or []),
+            recycler=self._recycler,
         )
 
     @property

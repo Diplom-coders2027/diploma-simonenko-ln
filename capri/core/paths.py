@@ -19,6 +19,10 @@ STATE_PATH = os.path.join(APP_DIR, "state.json")
 WORKSPACE_DIR = os.path.join(APP_DIR, "capri_workspace")
 VOICE_DIR = os.path.join(ASSETS_DIR, "voice")
 
+# Колония: реестр копий лежит рядом с state.json, метка — внутри каждой копии.
+COLONY_PATH = os.path.join(APP_DIR, "colony.json")
+MEMBER_MARKER = "colony_member.json"
+
 
 def asset(*parts: str) -> str:
     return os.path.join(ASSETS_DIR, *parts)

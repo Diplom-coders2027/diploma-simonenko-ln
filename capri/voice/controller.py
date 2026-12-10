@@ -7,9 +7,9 @@ from PyQt6.QtCore import QObject, QTimer, pyqtSignal
 
 from voice.commands import match_command
 from voice.engine import VoskEngine
-from voice.model import find_model, setup_hint, vosk_available
+from voice.model import NO_MULTIMEDIA, find_model, setup_hint, vosk_available
 from voice.hotkey import GlobalHotkey
-from voice.recorder import PushToTalkRecorder
+from voice.recorder import PushToTalkRecorder, multimedia_available
 
 
 class VoiceController(QObject):
@@ -34,14 +34,6 @@ class VoiceController(QObject):
         self.recorder.finished.connect(self._on_audio)
         self.recorder.failed.connect(self._on_recorder_error)
         self.hotkey.activated.connect(self.toggle)
-
-    @property
-    def is_enabled(self) -> bool:
-        return self._enabled
-
-    @property
-    def is_listening(self) -> bool:
-        return self.recorder.is_recording
 
     @property
     def hotkey_label(self) -> str:
@@ -108,6 +100,10 @@ class VoiceController(QObject):
 
     # --- внутреннее ---------------------------------------------------
     def _activate(self) -> None:
+        if not multimedia_available():
+            # lite-сборка: хоткей под голос не занимаем, микрофона всё равно нет.
+            self.error.emit(NO_MULTIMEDIA)
+            return
         if not self.hotkey.is_supported:
             self.error.emit(
                 "Глобальный хоткей доступен только в Windows. "
@@ -123,6 +119,9 @@ class VoiceController(QObject):
     def _ensure_engine(self) -> bool:
         if self._engine is not None:
             return True
+        if not multimedia_available():
+            self.error.emit(NO_MULTIMEDIA)
+            return False
         if not vosk_available():
             self.error.emit(setup_hint())
             return False

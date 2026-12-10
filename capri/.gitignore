@@ -2,10 +2,12 @@ __pycache__/
 *.pyc
 state.json
 state.json.tmp
+colony.json
 capri_error.log
 capri_workspace/
 dist/
 build/
 *.spec
+!Capri.spec
 assets/voice/*.zip
 assets/voice/*.tmp

@@ -11,9 +11,17 @@ import os
 import re
 from typing import Optional
 
+from core import paths
+
 MODEL_DIR_NAME = "vosk-model-small-ru-0.22"
 # Голосовой ввод пока поддерживает только русский язык.
 SUPPORTED_LANGUAGE = "ru"
+
+# lite-сборка собирается без Qt Multimedia, vosk и модели: голоса в ней нет.
+NO_MULTIMEDIA = (
+    "Голосовых команд нет в этой сборке — это lite-версия для флешки. "
+    "Полная собирается командой build.bat."
+)
 
 # Коды языков, которые встречаются в именах моделей Vosk:
 # vosk-model-small-ru-0.22, vosk-model-small-en-us-0.15 и т.п.
@@ -83,6 +91,12 @@ def find_model(voice_dir: str) -> Optional[str]:
 
 
 def setup_hint() -> str:
+    if paths.FROZEN:
+        # В собранном exe доустановить ничего нельзя — только пересобрать.
+        return (
+            "Голос не настроен: в этой сборке не хватает vosk или русской модели. "
+            "Пересоберите полной командой: build.bat"
+        )
     return (
         "Голос не настроен: нужен пакет vosk и русская модель "
         "(голосовой ввод пока только на русском). Выполните: "

@@ -10,6 +10,10 @@
 
 Благодаря этому один и тот же ``size`` даёт одинаковый масштаб персонажа
 на всех клипах, а перч садится ровно на кромку окна.
+
+Лёжа (cross/Moves.cs) геометрия другая: лист шире, окно — во весь ``size``,
+опора тела уходит от бедра к ногам (``LIE_RIGHT``). См. ``LIE_*`` и
+``Animator.set_lying``.
 """
 from __future__ import annotations
 
@@ -19,7 +23,7 @@ import time
 from typing import Dict, List, Optional, Tuple
 
 from PIL import Image
-from PyQt6.QtCore import QPointF, QRectF, Qt, QTimer, pyqtSignal
+from PyQt6.QtCore import QPointF, QRect, QRectF, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QBitmap, QImage, QPainter, QPixmap, QRegion
 from PyQt6.QtWidgets import QWidget
 
@@ -29,7 +33,6 @@ from core.state import MAX_SIZE, MIN_SIZE
 # --- константы оригинала (cross/Pet.cs) --------------------------------
 SIT_X = 0.30
 SIT_Y = 0.79
-PERCH_TOP = 0.17
 FRAME_X_COEF = 0.08
 FRAME_Y_COEF = -0.06
 FRAME_PAD = 8.0
@@ -40,28 +43,41 @@ WINDOW_H_COEF = 1.16
 PERCH_SHIFT_X = -26.0 / 384.0
 PERCH_SHIFT_Y = 36.0 / 384.0
 
+# Лёжа (cross/Moves.cs): лист 372x250 рисуется в 0.85 масштаба стоячей позы,
+# опора тела сдвинута вниз, точка на кромке — ближе к ногам, чем к голове.
+LIE_SCALE = 0.85
+LIE_SHIFT_Y = (SIT_Y - 0.5) * (1.0 - LIE_SCALE) + 94.0 / 384.0 * LIE_SCALE
+LIE_HEIGHT = 250.0 / 384.0 * LIE_SCALE
+LIE_RIGHT = 0.5 + (0.806 - 0.5) * LIE_SCALE
+# Окно лёжа шире: во весь размер персонажа вместо 0.77.
+WINDOW_W_LYING_COEF = 1.0
+
 # name -> (frames, fps, height_mult, shift_x, shift_y)
+# Только клипы, которые окно действительно проигрывает: листы без ставки здесь
+# (form, face, click, blink, mouth, leave и др.) вынесены из проекта.
 CLIP_TABLE: Dict[str, Tuple[int, float, float, float, float]] = {
     "idle": (60, 24, 1.11, 11.0 / 384 * 1.11, 0.0),
     "idle_blink": (8, 24, 1.11, 11.0 / 384 * 1.11, 0.0),
-    "idle_blink_glitch": (8, 24, 1.11, 11.0 / 384 * 1.11, 0.0),
-    "idle_mouth": (5, 12, 1.11, 11.0 / 384 * 1.11, 0.0),
-    "idle_legacy": (16, 8, 1.11, 0.0, 0.0),
-    "blink": (4, 8, 1.11, 0.0, 0.0),
-    "blink_glitch": (4, 8, 1.11, 0.0, 0.0),
     "glitch": (10, 15, 1.11, 0.0, 0.0),
     "dangle": (24, 10, 1.11, 0.0, 0.0),
     "perch": (60, 30, 1.0, PERCH_SHIFT_X, PERCH_SHIFT_Y),
     "perch_blink": (8, 30, 1.0, PERCH_SHIFT_X, PERCH_SHIFT_Y),
-    "perch_blink_glitch": (8, 30, 1.0, PERCH_SHIFT_X, PERCH_SHIFT_Y),
     "perch_glitch": (10, 15, 1.0, PERCH_SHIFT_X, PERCH_SHIFT_Y),
     "perch_sleep": (8, 2, 1.0, PERCH_SHIFT_X, PERCH_SHIFT_Y),
     "perch_music": (60, 30, 1.0, PERCH_SHIFT_X, PERCH_SHIFT_Y),
-    "mouth": (5, 12, 1.11, 0.0, 0.0),
+    "perch_talk": (60, 30, 1.0, PERCH_SHIFT_X, PERCH_SHIFT_Y),
+    # Лёжа: три цикла и четыре коротких клипа, та же клетка 372x250.
+    # Сон проигрываем вдвое медленнее остальных листов (30 fps): спокойнее дыхание.
+    "laydown": (60, 30, LIE_HEIGHT, 0.0, LIE_SHIFT_Y),
+    "laydown_talk": (60, 30, LIE_HEIGHT, 0.0, LIE_SHIFT_Y),
+    "laydown_sleep": (60, 15, LIE_HEIGHT, 0.0, LIE_SHIFT_Y),
+    "laydown_blink": (8, 30, LIE_HEIGHT, 0.0, LIE_SHIFT_Y),
+    "laydown_blink_glitch": (8, 30, LIE_HEIGHT, 0.0, LIE_SHIFT_Y),
+    "laydown_glitch": (10, 15, LIE_HEIGHT, 0.0, LIE_SHIFT_Y),
+    "laydown_leave": (12, 15, LIE_HEIGHT, 0.0, LIE_SHIFT_Y),
     "walk": (12, 12, 1.11, 0.0, 0.0),
     "dance": (16, 16, 1.11, 0.0, 0.0),
     "arrive": (14, 15, 1.11, 0.0, 0.0),
-    "leave": (12, 15, 1.11, 0.0, 0.0),
     "perch_arrive": (14, 15, 1.0, PERCH_SHIFT_X, PERCH_SHIFT_Y),
     "perch_leave": (12, 15, 1.0, PERCH_SHIFT_X, PERCH_SHIFT_Y),
     "grin": (16, 8, 1.11, 0.0, 0.0),
@@ -73,11 +89,14 @@ CLIP_TABLE: Dict[str, Tuple[int, float, float, float, float]] = {
 # и сообщают finished — окно возвращается к контекстной анимации.
 LOOPING_CLIPS = {
     "idle",
-    "idle_legacy",
     "dangle",
     "perch",
     "perch_music",
     "perch_sleep",
+    "perch_talk",
+    "laydown",
+    "laydown_talk",
+    "laydown_sleep",
     "sleep",
     "dance",
     "walk",
@@ -94,17 +113,80 @@ CLIP_FALLBACK = {
     "perch_sleep": "perch",
     "perch_music": "perch",
     "perch_blink": "perch",
-    "perch_blink_glitch": "perch",
     "perch_glitch": "perch",
     "perch_arrive": "perch",
     "perch_leave": "perch",
+    "perch_talk": "perch",
+    "laydown_talk": "laydown",
+    "laydown_sleep": "laydown",
+    "laydown_blink": "laydown",
+    "laydown_blink_glitch": "laydown",
+    "laydown_glitch": "laydown",
+    "laydown_leave": "laydown",
 }
+
+# Позы лёжа. Остальные клипы нарисованы для сидя/стоя: пока Капри лежит,
+# окно сначала поднимает её (CapriWindow.play), а не показывает их в этой геометрии.
+LYING_CLIPS = frozenset(
+    {
+        "laydown",
+        "laydown_talk",
+        "laydown_sleep",
+        "laydown_blink",
+        "laydown_blink_glitch",
+        "laydown_glitch",
+        "laydown_leave",
+    }
+)
 
 MAX_CACHED_CLIPS = 8
 
 # Маску окна обновляем не чаще 15 раз в секунду: SetWindowRgn на Windows
 # при 30 fps заметно дороже, чем сама отрисовка.
 MASK_INTERVAL = 1.0 / 15.0
+
+
+def art_source(has_left: bool, facing_left: bool) -> Tuple[bool, bool]:
+    """(брать лист ``_flipped``, зеркалить) для направления взгляда.
+
+    Лист ``<клип>_flipped`` — та же поза на тех же клетках, дорисованная
+    под левый вариант: он зеркалится вместе с телом, а не показывается как есть
+    (в оригинале — «mirrored with the whole body»). Без такого листа левый
+    вариант получается зеркалом обычного.
+    """
+    return (facing_left and has_left), facing_left
+
+
+def lie_spot(
+    hip_x: float, rect: QRect, screen_rect: QRect, size: int, facing_left: bool
+) -> Optional[Tuple[bool, int]]:
+    """Где лечь на кромке ``rect``: (смотреть влево, x точки опоры) или None — негде.
+
+    Как ``LieDown`` в оригинале: на самом окне должно поместиться ``torso``,
+    до края экрана со стороны головы — ``reach``, со стороны ног — ``toes``.
+    Из двух сторон берётся та, где точка опоры ближе к нынешнему бедру;
+    при равенстве Капри не разворачивается.
+    """
+    torso = size * 0.45 * LIE_SCALE
+    reach = size * 0.78 * LIE_SCALE
+    toes = size * (0.5 + 182.0 / 384.0 * LIE_SCALE - LIE_RIGHT)
+    # Смотрим вправо: тело уходит влево от опоры, ноги — вправо.
+    right_from = max(rect.left() + torso, screen_rect.left() + reach)
+    right_to = min(rect.right(), screen_rect.right() - toes)
+    left_from = max(rect.left(), screen_rect.left() + toes)
+    left_to = min(rect.right() - torso, screen_rect.right() - reach)
+    can_right = right_from <= right_to
+    can_left = left_from <= left_to
+    if not (can_right or can_left):
+        return None
+    right_x = max(right_from, min(hip_x, right_to))
+    left_x = max(left_from, min(hip_x, left_to))
+    go_left = can_left and (
+        not can_right
+        or abs(left_x - hip_x) < abs(right_x - hip_x)
+        or (facing_left and abs(left_x - hip_x) == abs(right_x - hip_x))
+    )
+    return go_left, int(round(left_x if go_left else right_x))
 
 
 def pil_to_qpixmap(img: Image.Image) -> QPixmap:
@@ -114,6 +196,19 @@ def pil_to_qpixmap(img: Image.Image) -> QPixmap:
     data = img.tobytes("raw", "RGBA")
     qimg = QImage(data, img.width, img.height, QImage.Format.Format_RGBA8888)
     return QPixmap.fromImage(qimg.copy())
+
+
+def _load_sheet(path: str) -> Image.Image:
+    """Лист в исходном режиме, отвязанный от файла.
+
+    Большинство листов хранится с палитрой (байт на пиксель вместо четырёх).
+    Раньше весь лист сразу разворачивался в RGBA — ``perch`` из 60 кадров занимал
+    18 МБ. Теперь в RGBA превращается только вырезанная клетка (``Clip.frame``).
+    """
+    with Image.open(path) as source:
+        # convert в тот же режим загружает данные и переносит info (включая
+        # transparency у листов с палитрой) — это и проверяется тестом.
+        return source.convert(source.mode)
 
 
 class Clip:
@@ -166,8 +261,7 @@ class Clip:
 
         self.asset_name = asset
         try:
-            with Image.open(sheet_path) as source:
-                img = source.convert("RGBA")
+            img = _load_sheet(sheet_path)
         except Exception as exc:  # noqa: BLE001 - не роняем питомца из-за арта
             print(f"[Animator] не удалось открыть {sheet_path}: {exc}")
             img = Image.new("RGBA", (384, 384), (0, 0, 0, 0))
@@ -192,8 +286,7 @@ class Clip:
             return None
         if self.left_sheet is None:
             try:
-                with Image.open(self.left_path) as source:
-                    self.left_sheet = source.convert("RGBA")
+                self.left_sheet = _load_sheet(self.left_path)
             except Exception:
                 self.left_path = None
                 return None
@@ -203,6 +296,7 @@ class Clip:
         return self.left_path is not None
 
     def frame(self, index: int, left: bool) -> Image.Image:
+        """Кадр целиком в RGBA (клетка листа, для левого — из листа ``_flipped``)."""
         if self.held:
             index = self.held_index
         else:
@@ -212,7 +306,10 @@ class Clip:
         if sheet is None or sheet.width % self.count != 0:
             sheet = self.sheet
         width = sheet.width // max(1, self.count)
-        return sheet.crop((index * width, 0, (index + 1) * width, sheet.height))
+        cell = sheet.crop((index * width, 0, (index + 1) * width, sheet.height))
+        # В RGBA разворачиваем только клетку: лист с палитрой занимает вчетверо
+        # меньше памяти, а кадр получается пиксельно тот же.
+        return cell if cell.mode == "RGBA" else cell.convert("RGBA")
 
     @property
     def interval_ms(self) -> int:
@@ -225,6 +322,8 @@ class Animator(QWidget):
     size_changed = pyqtSignal(QPointF, QPointF)  # старое и новое бедро
     finished = pyqtSignal(str)
     frame_changed = pyqtSignal()
+    # Каждый сыгранный кадр: (клип, номер). По нему синхронизируются шаги.
+    frame_advanced = pyqtSignal(str, int)
 
     def __init__(self, assets_dir: str, parent=None):
         super().__init__(parent)
@@ -238,7 +337,9 @@ class Animator(QWidget):
         self._finished_emitted = False
         self._base_size = 240
         self._facing_left = False
+        self._lying = False
         self._left_art = False
+        self._mirrored = False
         self._pix_cache: Dict[int, QPixmap] = {}
         self._mask_cache: Dict[int, QRegion] = {}
         self._region = QRegion()
@@ -271,49 +372,63 @@ class Animator(QWidget):
         return self._facing_left
 
     @property
+    def lying(self) -> bool:
+        return self._lying
+
+    @property
     def playing(self) -> bool:
         return self._playing
 
     # --- геометрия из cross/Pet.cs -----------------------------------
     @staticmethod
-    def frame_x(size: float) -> float:
-        return size * FRAME_X_COEF - FRAME_PAD
+    def frame_x(size: float, lying: bool = False) -> float:
+        return -FRAME_PAD if lying else size * FRAME_X_COEF - FRAME_PAD
 
     @staticmethod
     def frame_y(size: float) -> float:
         return size * FRAME_Y_COEF - FRAME_PAD
 
     @classmethod
-    def window_size_for(cls, size: int) -> Tuple[int, int]:
+    def window_size_for(cls, size: int, lying: bool = False) -> Tuple[int, int]:
         return (
-            int(math.ceil(size * WINDOW_W_COEF + 2 * FRAME_PAD)),
+            int(math.ceil(size * (WINDOW_W_LYING_COEF if lying else WINDOW_W_COEF) + 2 * FRAME_PAD)),
             int(math.ceil(size * WINDOW_H_COEF + 2 * FRAME_PAD)),
         )
 
     @classmethod
-    def centre_for(cls, size: float) -> QPointF:
-        return QPointF(size / 2.0 - cls.frame_x(size), size / 2.0 - cls.frame_y(size))
+    def centre_for(cls, size: float, lying: bool = False) -> QPointF:
+        return QPointF(size / 2.0 - cls.frame_x(size, lying), size / 2.0 - cls.frame_y(size))
 
     @classmethod
-    def hip_for(cls, size: float, facing_left: bool) -> QPointF:
-        across = (1.0 - SIT_X) if facing_left else SIT_X
+    def hip_for(cls, size: float, facing_left: bool, lying: bool = False) -> QPointF:
+        if lying:
+            across = (1.0 - LIE_RIGHT) if facing_left else LIE_RIGHT
+        else:
+            across = (1.0 - SIT_X) if facing_left else SIT_X
         return QPointF(
-            size * across - cls.frame_x(size),
+            size * across - cls.frame_x(size, lying),
             size * SIT_Y - cls.frame_y(size),
         )
 
     @classmethod
-    def headroom_for(cls, size: float) -> int:
-        """Сколько пикселей нужно над кромкой, чтобы не обрезало голову."""
-        return int(math.ceil(size * (SIT_Y - PERCH_TOP)))
+    def pose_headroom(cls, size: float, clip_name: str) -> int:
+        """Сколько места над бедром занимает поза клипа.
+
+        Считается от таблицы клипов, а не от текущего кадра: у сидячей позы и
+        позы ходьбы разный рост, и точка посадки не должна зависеть от того,
+        что проигрывается в момент расчёта.
+        """
+        _, _, height, _, shift_y = CLIP_TABLE.get(clip_name, CLIP_TABLE["idle"])
+        room = size * (SIT_Y - 0.5 + height / 2.0 - shift_y)
+        return max(0, int(math.ceil(round(room, 6))))
 
     def hip_offset(self) -> QPointF:
-        return self.hip_for(self._base_size, self._facing_left)
+        return self.hip_for(self._base_size, self._facing_left, self._lying)
 
     def body_rect(self) -> QRectF:
         if self._current is None or not self._current.cell_h:
             return QRectF()
-        centre = self.centre_for(self._base_size)
+        centre = self.centre_for(self._base_size, self._lying)
         tall = self._base_size * self._current.height_mult
         wide = tall * self._current.cell_w / float(self._current.cell_h)
         return QRectF(
@@ -324,11 +439,11 @@ class Animator(QWidget):
         )
 
     def draw_rect(self) -> QRectF:
-        """Прямоугольник отрисовки; для правостороннего арта — зеркалим."""
+        """Прямоугольник отрисовки; влево — зеркальный относительно центра."""
         rect = self.body_rect()
-        if rect.isNull() or not self._facing_left or self._left_art:
+        if rect.isNull() or not self._mirrored:
             return rect
-        centre_x = self.centre_for(self._base_size).x()
+        centre_x = self.centre_for(self._base_size, self._lying).x()
         return QRectF(
             2.0 * centre_x - (rect.x() + rect.width()),
             rect.y(),
@@ -352,7 +467,7 @@ class Animator(QWidget):
         self.size_changed.emit(old_hip, self.hip_offset())
 
     def _apply_geometry(self) -> None:
-        width, height = self.window_size_for(self._base_size)
+        width, height = self.window_size_for(self._base_size, self._lying)
         if (self.width(), self.height()) != (width, height):
             self.setFixedSize(width, height)
 
@@ -365,10 +480,26 @@ class Animator(QWidget):
         self._apply_mask(force=True)
         self.update()
 
+    def set_lying(self, lying: bool) -> None:
+        """Переключить геометрию «сидя / лёжа». Пересаживает окно само (CapriWindow)."""
+        lying = bool(lying)
+        if lying == self._lying:
+            return
+        old_hip = self.hip_offset()
+        self._lying = lying
+        self._clear_caches()
+        self._apply_geometry()
+        self.updateGeometry()
+        self._apply_mask(force=True)
+        self.update()
+        self.size_changed.emit(old_hip, self.hip_offset())
+
     def _clear_caches(self) -> None:
         self._pix_cache.clear()
         self._mask_cache.clear()
-        self._left_art = bool(self._current and self._current.has_left())
+        self._left_art, self._mirrored = art_source(
+            bool(self._current and self._current.has_left()), self._facing_left
+        )
 
     # --- клипы --------------------------------------------------------
     def _clip(self, name: str) -> Clip:
@@ -434,6 +565,7 @@ class Animator(QWidget):
         self._frame_index = next_index
         self.update()
         self._apply_mask()
+        self.frame_advanced.emit(self._current_name, next_index)
 
     # --- отрисовка и маска --------------------------------------------
     def _scaled_pixmap(self, index: int) -> Optional[QPixmap]:
@@ -448,7 +580,7 @@ class Animator(QWidget):
         height = max(1, int(round(rect.height())))
         scaled = self._current.frame(index, self._left_art)
         scaled = scaled.resize((width, height), Image.LANCZOS)
-        if self._facing_left and not self._left_art:
+        if self._mirrored:
             scaled = scaled.transpose(Image.FLIP_LEFT_RIGHT)
         pixmap = pil_to_qpixmap(scaled)
         self._pix_cache[index] = pixmap

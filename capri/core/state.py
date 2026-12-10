@@ -27,6 +27,34 @@ def _clamp(value: float, low: float, high: float) -> float:
     return max(low, min(high, value))
 
 
+# Поля, которые живут только в памяти: меняются каждый кадр (текущий клип,
+# текст и срок пузыря) или при каждом вводе, и при старте всё равно не
+# восстанавливаются. В сравнение «изменилось ли что-то на диске» не входят.
+VOLATILE_FIELDS = frozenset(
+    {"current_clip", "bubble_text", "bubble_until", "last_interaction"}
+)
+
+# Меняются сами по себе (настроение затухает по таймеру), поэтому фоновая
+# запись их изменением не считает — на диск они попадают с явным сохранением
+# и при выходе. Иначе простое приложение писало бы state.json каждую минуту.
+BACKGROUND_SKIPPED_FIELDS = frozenset({"mood"})
+
+
+def needs_save(view: dict, saved: Optional[dict], background: bool = False) -> bool:
+    """Отличается ли *view* (см. ``CapriState.persistent``) от записанного *saved*.
+
+    ``saved=None`` — файла ещё не писали. В фоновом режиме поля из
+    ``BACKGROUND_SKIPPED_FIELDS`` не сравниваются.
+    """
+    if saved is None:
+        return True
+    if background:
+        skipped = BACKGROUND_SKIPPED_FIELDS
+        view = {key: value for key, value in view.items() if key not in skipped}
+        saved = {key: value for key, value in saved.items() if key not in skipped}
+    return view != saved
+
+
 @dataclass
 class CapriState:
     # Текущая анимация (логическое имя клипа)
@@ -68,6 +96,8 @@ class CapriState:
     taskbar_fallback: bool = True
     # Засыпать через N секунд бездействия
     sleep_threshold: float = 180.0
+    # Ложиться на кромку, когда до сна остаётся половина порога
+    lie_down_enabled: bool = True
     # Напоминания и реакции на состояние системы
     reminders_enabled: bool = True
     reminder_minutes: int = 20
@@ -100,10 +130,19 @@ class CapriState:
             "perch_ratio": self.perch_ratio,
             "taskbar_fallback": self.taskbar_fallback,
             "sleep_threshold": self.sleep_threshold,
+            "lie_down_enabled": self.lie_down_enabled,
             "reminders_enabled": self.reminders_enabled,
             "reminder_minutes": self.reminder_minutes,
             "system_reactions_enabled": self.system_reactions_enabled,
             "file_blocked_paths": list(self.file_blocked_paths or []),
+        }
+
+    def persistent(self) -> dict:
+        """То, что должно пережить перезапуск: ``to_dict`` без летучих полей."""
+        return {
+            key: value
+            for key, value in self.to_dict().items()
+            if key not in VOLATILE_FIELDS
         }
 
     @classmethod
@@ -115,6 +154,7 @@ class CapriState:
         s.size = int(_clamp(int(s.size), MIN_SIZE, MAX_SIZE))
         s.perch_ratio = float(_clamp(float(s.perch_ratio), 0.21, 0.69))
         s.sleep_threshold = float(_clamp(float(s.sleep_threshold), 30.0, 3600.0))
+        s.lie_down_enabled = bool(s.lie_down_enabled)
         s.reminder_minutes = int(_clamp(int(s.reminder_minutes), 1, 1440))
         s.mood = int(_clamp(int(s.mood), 0, 100))
         s.energy = int(_clamp(int(s.energy), 0, 100))

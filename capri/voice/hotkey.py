@@ -63,10 +63,6 @@ class GlobalHotkey(QObject):
         return self._combo
 
     @property
-    def is_registered(self) -> bool:
-        return self._registered
-
-    @property
     def is_supported(self) -> bool:
         return platform.system() == "Windows"
 

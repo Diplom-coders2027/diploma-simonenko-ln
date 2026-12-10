@@ -173,11 +173,13 @@ def normalize(text: str) -> str:
 
 
 # Как Vosk может расслышать латинские имена из конструкторов ярлыков.
+# Сюда попадают только варианты, которые есть в словаре модели
+# vosk-model-small-ru-0.22 (проверка — tools/test_voice.py). «гитхаб» и
+# «дискорд» в словаре отсутствуют: их нельзя распознать в принципе, поэтому
+# для GitHub и Discord команды переименованы в «открой код» и «открой чат».
 EXTRA_LAUNCH_ALIASES: dict[str, tuple[str, ...]] = {
     "telegram": ("телеграм", "телега"),
-    "discord": ("дискорд",),
     "youtube": ("ютуб",),
-    "github": ("гитхаб",),
 }
 
 
@@ -280,8 +282,3 @@ def match_command(text: str) -> Optional[str]:
         if f" {alias} " in padded:
             return _ALIASES[alias]
     return None
-
-
-def describe() -> list[tuple[str, str]]:
-    """Пары (команда, описание) для справки в UI/README."""
-    return [(command.name, command.description) for command in COMMANDS]

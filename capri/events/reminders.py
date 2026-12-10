@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import time
 from dataclasses import dataclass
-from typing import Dict, Optional
+from typing import Dict, Optional, Tuple
 
 from PyQt6.QtCore import QObject, QTimer, pyqtSignal
 
@@ -24,6 +24,17 @@ REMINDER_PRESETS: Dict[int, str] = {
     30: "Полчаса. Встань, разомнись и дай глазам отдохнуть.",
     60: "Час прошёл. Самое время сделать перерыв.",
 }
+
+# Пункты меню «⏰ Напомнить» (в контекстном меню Капри и в трее):
+# минуты -> заголовок. Ключи — те же, что в REMINDER_PRESETS.
+REMINDER_TITLES: Dict[int, str] = {
+    5: "Через 5 минут",
+    10: "Через 10 минут",
+    20: "Через 20 минут",
+    30: "Через полчаса",
+    60: "Через час",
+}
+REMINDER_CHOICES: Tuple[Tuple[int, str], ...] = tuple(sorted(REMINDER_TITLES.items()))
 
 
 @dataclass

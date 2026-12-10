@@ -5,10 +5,38 @@
 """
 from __future__ import annotations
 
+import importlib.util
+import os
+import sys
+
 from PyQt6.QtCore import QObject, QTimer, pyqtSignal
-from PyQt6.QtMultimedia import QAudioFormat, QAudioSource, QMediaDevices
 
 from voice.audio import TARGET_RATE, rms_int16, to_vosk_pcm
+from voice.model import NO_MULTIMEDIA
+
+
+def multimedia_available() -> bool:
+    """Есть ли Qt Multimedia в этом окружении: в lite-сборке его нет."""
+    try:
+        return importlib.util.find_spec("PyQt6.QtMultimedia") is not None
+    except (ImportError, ValueError):
+        return False
+
+
+def _multimedia():
+    """Qt Multimedia импортируется только по надобности: его загрузка тянет
+    за собой плагины записи, которые на старте не нужны."""
+    if sys.platform == "win32":
+        # Родной бэкенд Windows (Media Foundation) вместо FFmpeg: в сборке нет
+        # ~20 МБ библиотек FFmpeg, а микрофон пишет в том же формате.
+        os.environ.setdefault("QT_MEDIA_BACKEND", "windows")
+    from PyQt6.QtMultimedia import (  # noqa: PLC0415
+        QAudioFormat,
+        QAudioSource,
+        QMediaDevices,
+    )
+
+    return QAudioFormat, QAudioSource, QMediaDevices
 
 
 class PushToTalkRecorder(QObject):
@@ -25,9 +53,9 @@ class PushToTalkRecorder(QObject):
         super().__init__(parent)
         self.max_seconds = max(1.0, float(max_seconds))
         self.silence_ms = max(300, int(silence_ms))
-        self._source: QAudioSource | None = None
+        self._source = None
         self._io = None
-        self._format: QAudioFormat | None = None
+        self._format = None
         self._buffer = bytearray()
         self._speech_ms = 0.0
         self._quiet_ms = 0.0
@@ -50,6 +78,12 @@ class PushToTalkRecorder(QObject):
     def start(self) -> bool:
         if self._recording:
             return True
+        try:
+            QAudioFormat, QAudioSource, QMediaDevices = _multimedia()
+        except ImportError:
+            self.failed.emit(NO_MULTIMEDIA)
+            return False
+
         device = QMediaDevices.defaultAudioInput()
         if device.isNull():
             self.failed.emit("Микрофон не найден. Проверьте настройки звука Windows.")
@@ -114,7 +148,7 @@ class PushToTalkRecorder(QObject):
         self._total_ms += duration_ms
 
         # Детектор тишины работает для int16 (самый частый формат).
-        if self._format.sampleFormat() == QAudioFormat.SampleFormat.Int16:
+        if fmt.sampleFormat() == _multimedia()[0].SampleFormat.Int16:
             level = rms_int16(chunk)
             if level >= 300.0:
                 self._speech_ms += duration_ms
@@ -144,14 +178,16 @@ class PushToTalkRecorder(QObject):
             self.finished.emit(b"")
             return
 
+        # Модуль уже загружен: запись шла через QAudioSource.
+        SampleFormat = _multimedia()[0].SampleFormat
         sample_format = fmt.sampleFormat()
-        if sample_format == QAudioFormat.SampleFormat.Int16:
+        if sample_format == SampleFormat.Int16:
             fmt_name = "int16"
-        elif sample_format == QAudioFormat.SampleFormat.Float:
+        elif sample_format == SampleFormat.Float:
             fmt_name = "float"
-        elif sample_format == QAudioFormat.SampleFormat.Int32:
+        elif sample_format == SampleFormat.Int32:
             fmt_name = "int32"
-        elif sample_format == QAudioFormat.SampleFormat.UInt8:
+        elif sample_format == SampleFormat.UInt8:
             fmt_name = "uint8"
         else:
             fmt_name = ""
